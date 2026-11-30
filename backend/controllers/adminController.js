@@ -130,7 +130,7 @@ const getDraftBatches = async (req, res) => {
           as: 'uploader'
         }
       },
-      { $unwind: '$uploader' },
+      { $unwind: { path: '$uploader', preserveNullAndEmptyArrays: true } },
       { $sort: { createdAt: -1 } }
     ]);
     res.json(batches);
@@ -164,7 +164,7 @@ const getPendingResults = async (req, res) => {
           as: 'teacher'
         }
       },
-      { $unwind: '$teacher' },
+      { $unwind: { path: '$teacher', preserveNullAndEmptyArrays: true } },
       { $sort: { createdAt: -1 } }
     ]);
     res.json(batches);
@@ -199,7 +199,7 @@ const getApprovedBatches = async (req, res) => {
           as: 'teacher'
         }
       },
-      { $unwind: '$teacher' },
+      { $unwind: { path: '$teacher', preserveNullAndEmptyArrays: true } },
       { $sort: { createdAt: -1 } }
     ]);
     res.json(batches);

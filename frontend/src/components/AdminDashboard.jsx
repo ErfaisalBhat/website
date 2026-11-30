@@ -385,7 +385,11 @@ const AdminDashboard = () => {
         cache: 'no-store'
       });
       const data = await res.json();
-      setApprovedBatches(Array.isArray(data) ? data : []);
+      if (!res.ok || !Array.isArray(data)) {
+        toast.error(`Published results: ${data?.message || 'failed to load'} (HTTP ${res.status})`);
+        return;
+      }
+      setApprovedBatches(data);
     } catch (err) { toast.error('Error fetching approved batches'); }
   };
 
