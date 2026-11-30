@@ -1,4 +1,4 @@
-import { createContext, useContext, useState } from 'react';
+import { createContext, useContext, useState, useEffect } from 'react';
 
 const AuthContext = createContext();
 
@@ -65,6 +65,34 @@ export const AuthProvider = ({ children }) => {
     localStorage.removeItem('teacherToken');
     setTeacherUser(null);
   };
+
+  // Auto-logout when the server rejects a stored admin/teacher token (expired or JWT_SECRET changed)
+  useEffect(() => {
+    const originalFetch = window.fetch;
+    window.fetch = async (input, init = {}) => {
+      const res = await originalFetch(input, init);
+      if (res.status === 401) {
+        let auth = '';
+        const h = init.headers;
+        if (h instanceof Headers) auth = h.get('Authorization') || '';
+        else if (h) auth = h.Authorization || h.authorization || '';
+        const token = auth.replace(/^Bearer\s+/i, '');
+        if (token) {
+          if (token === localStorage.getItem('adminToken')) {
+            localStorage.removeItem('adminUser');
+            localStorage.removeItem('adminToken');
+            setAdminUser(null);
+          } else if (token === localStorage.getItem('teacherToken')) {
+            localStorage.removeItem('teacherUser');
+            localStorage.removeItem('teacherToken');
+            setTeacherUser(null);
+          }
+        }
+      }
+      return res;
+    };
+    return () => { window.fetch = originalFetch; };
+  }, []);
 
   const loginStudent = (data) => {
     localStorage.setItem('studentToken', data.token);
