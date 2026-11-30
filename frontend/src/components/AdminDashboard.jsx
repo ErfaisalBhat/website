@@ -374,7 +374,7 @@ const AdminDashboard = () => {
         cache: 'no-store'
       });
       const data = await res.json();
-      setStudents(data);
+      setStudents(Array.isArray(data) ? data : []);
     } catch (err) { toast.error('Error fetching students'); }
   };
 
@@ -385,7 +385,7 @@ const AdminDashboard = () => {
         cache: 'no-store'
       });
       const data = await res.json();
-      setApprovedBatches(data);
+      setApprovedBatches(Array.isArray(data) ? data : []);
     } catch (err) { toast.error('Error fetching approved batches'); }
   };
 
@@ -445,6 +445,11 @@ const AdminDashboard = () => {
         headers: { Authorization: `Bearer ${user.token}` }
       });
       const data = await res.json();
+      if (!res.ok || !Array.isArray(data)) {
+        setTeachers([]);
+        toast.error(data?.message || 'Error fetching teachers');
+        return;
+      }
       setTeachers(data);
     } catch (err) { toast.error('Error fetching teachers'); }
   };
@@ -456,7 +461,7 @@ const AdminDashboard = () => {
         cache: 'no-store'
       });
       const data = await res.json();
-      setDraftBatches(data);
+      setDraftBatches(Array.isArray(data) ? data : []);
     } catch (err) { toast.error('Error fetching drafts'); }
   };
 
@@ -467,7 +472,7 @@ const AdminDashboard = () => {
         cache: 'no-store'
       });
       const data = await res.json();
-      setPendingBatches(data);
+      setPendingBatches(Array.isArray(data) ? data : []);
     } catch (err) { toast.error('Error fetching pending batches'); }
   };
 
@@ -1315,9 +1320,9 @@ const AdminDashboard = () => {
                           <td className="p-4">
                             <div className="flex items-center gap-2">
                               <div className="w-8 h-8 rounded-full bg-blue-50 text-blue-600 flex items-center justify-center font-bold text-xs">
-                                {batch.teacher.name[0]}
+                                {(batch.teacher?.name || 'T').charAt(0).toUpperCase()}
                               </div>
-                              <span className="text-gray-700">{batch.teacher.name}</span>
+                              <span className="text-gray-700">{batch.teacher?.name || '—'}</span>
                             </div>
                           </td>
                           <td className="p-4 text-center text-gray-600">{batch.studentCount}</td>
@@ -1396,9 +1401,9 @@ const AdminDashboard = () => {
                               <td className="p-4">
                                 <div className="flex items-center gap-2">
                                   <div className={`w-8 h-8 rounded-full flex items-center justify-center font-bold text-xs ${batch.status === 'disapproved' ? 'bg-red-100 text-red-600' : 'bg-blue-50 text-blue-600'}`}>
-                                    {batch.teacher.name[0]}
+                                    {(batch.teacher?.name || 'T').charAt(0).toUpperCase()}
                                   </div>
-                                  <span className="text-gray-700">{batch.teacher.name}</span>
+                                  <span className="text-gray-700">{batch.teacher?.name || '—'}</span>
                                 </div>
                               </td>
                               <td className="p-4 text-center text-gray-600">{batch.studentCount}</td>
@@ -1542,9 +1547,9 @@ const AdminDashboard = () => {
                             <td className="p-4">
                               <div className="flex items-center gap-3">
                                 <div className="w-10 h-10 rounded-full bg-indigo-50 text-indigo-600 flex items-center justify-center font-bold">
-                                  {teacher.name[0]}
+                                  {(teacher.name || teacher.email || 'T').charAt(0).toUpperCase()}
                                 </div>
-                                <span className="font-bold text-gray-800">{teacher.name}</span>
+                                <span className="font-bold text-gray-800">{teacher.name || '—'}</span>
                               </div>
                             </td>
                             <td className="p-4 text-gray-500 text-sm">{teacher.email}</td>

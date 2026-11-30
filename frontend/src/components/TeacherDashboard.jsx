@@ -56,21 +56,30 @@ const TeacherDashboard = () => {
   }, []);
 
   useEffect(() => {
+    let socket;
+    let cancelled = false;
     import('socket.io-client').then(({ io }) => {
-      const socket = io(API_URL);
+      if (cancelled) return;
+      socket = io(API_URL);
       socket.on('data_updated', () => {
         fetchAssignedBatches();
       });
-      return () => socket.disconnect();
-    });
+    }).catch(() => {});
+    return () => { cancelled = true; socket?.disconnect(); };
   }, []);
 
   const fetchAssignedBatches = async () => {
     try {
       const res = await fetch(`${API_URL}/api/teacher/assigned-batches`, {
-        headers: { Authorization: `Bearer ${user.token}` }
+        headers: { Authorization: `Bearer ${user?.token}` }
       });
       const data = await res.json();
+      if (res.status === 401) { logout(); return; }
+      if (!res.ok || !Array.isArray(data)) {
+        setBatches([]);
+        toast.error(data?.message || 'Error fetching batches');
+        return;
+      }
       setBatches(data);
     } catch (err) { toast.error('Error fetching batches'); }
   };
@@ -82,6 +91,10 @@ const TeacherDashboard = () => {
         headers: { Authorization: `Bearer ${user.token}` }
       });
       const data = await res.json();
+      if (!res.ok || !Array.isArray(data?.results)) {
+        toast.error(data?.message || 'Error fetching student results');
+        return;
+      }
       setResults(data.results);
       setSelectedBatch(batchId);
     } catch (err) { toast.error('Error fetching student results'); }
