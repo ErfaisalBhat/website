@@ -5,14 +5,25 @@ const protect = async (req, res, next) => {
   let token;
 
   if (req.headers.authorization?.startsWith('Bearer')) {
+    token = req.headers.authorization.split(' ')[1];
+    let decoded;
     try {
-      token = req.headers.authorization.split(' ')[1];
-      const decoded = jwt.verify(token, process.env.JWT_SECRET);
-      req.user = await User.findById(decoded.id).select('-password');
-      next();
+      decoded = jwt.verify(token, process.env.JWT_SECRET);
     } catch (error) {
-      res.status(401).json({ message: 'Not authorized, token failed' });
+      console.error(`[auth] ${req.method} ${req.originalUrl} token rejected: ${error.name}: ${error.message}` +
+        (process.env.JWT_SECRET ? '' : ' (JWT_SECRET is NOT set!)'));
+      return res.status(401).json({ message: `Not authorized, token failed (${error.message})` });
     }
+    try {
+      req.user = await User.findById(decoded.id).select('-password');
+    } catch (error) {
+      console.error(`[auth] user lookup failed: ${error.message}`);
+      return res.status(500).json({ message: 'Auth user lookup failed', error: error.message });
+    }
+    if (!req.user) {
+      return res.status(401).json({ message: 'Not authorized, user no longer exists' });
+    }
+    return next();
   }
 
   if (!token) {
