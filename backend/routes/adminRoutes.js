@@ -17,6 +17,7 @@ const {
   changeTeacherPassword,
   deleteDraftBatch,
   deleteApprovedBatch,
+  deleteSelectedResults,
   updateBatchResults,
   uploadStudentPhoto,
   getStudentPhoto,
@@ -46,6 +47,7 @@ router.get('/all-students', getStudents);
 router.get('/pending-results', getPendingResults);
 router.get('/approved-batches', getApprovedBatches);
 router.delete('/approved-batch/:batchId', deleteApprovedBatch);
+router.post('/batch/:batchId/delete-selected', deleteSelectedResults);
 router.get('/batch-preview/:batchId', getPendingBatchPreview);
 router.put('/update-batch-results', updateBatchResults);
 router.post('/approve-batch/:batchId', approveBatch);

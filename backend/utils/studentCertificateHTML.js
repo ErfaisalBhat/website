@@ -86,15 +86,10 @@ function buildStudentCertificateHTML(data, paths, origin) {
   const ctrlSigSrc = sigSrc(controllerSignatureImage, paths.defaultCtrlSig);
   const authSigSrc = sigSrc(authSignatureImage,       paths.defaultAuthSig);
 
-  // Photo (TEMPORARY: Completely hidden when no photo is uploaded.
-  // To re-enable placeholder box later, restore:
-  // const photoHTML = profileImageId
-  //   ? `<img src="${profileImageId}" alt="Student" style="width:100%;height:100%;object-fit:cover;" />`
-  //   : `<div style="font-family:'Tahoma','Arial',sans-serif;font-size:9px;color:#999;text-align:center;">Photo</div>`;
-  // and in the template: <div class="student-photo">${photoHTML}</div>
+  // Photo — shows a bordered placeholder box when no photo is uploaded
   const photoHTML = profileImageId
     ? `<div class="student-photo" style="border:none;"><img src="${profileImageId}" alt="Student" style="width:100%;height:100%;object-fit:cover;" /></div>`
-    : '';
+    : `<div class="student-photo"><div style="font-family:'Tahoma','Arial',sans-serif;font-size:9px;color:#999;text-align:center;">Photo</div></div>`;
 
   // Dynamic font sizes (mirrors CertificateTemplate.jsx logic)
   const hindiNameLen      = (candidateNameHindi || '').length + (fatherNameHindi || '').length;

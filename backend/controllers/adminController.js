@@ -244,14 +244,10 @@ const approveBatch = async (req, res) => {
 
     // Check if all students in the batch have photos uploaded
     const results = await Result.find({ batchId }).populate('student');
-    // TEMPORARY: Disabled photo requirement so admin can approve records without photos.
-    // To re-enable mandatory photos later, uncomment the check below:
-    /*
     const missingPhotos = results.filter(r => !r.student || !r.student.profileImageId);
     if (missingPhotos.length > 0) {
       return res.status(400).json({ message: `Cannot approve batch. ${missingPhotos.length} student(s) missing photos.` });
     }
-    */
 
     // ── Snapshot active signatures at approval time ──────────────────────────
     // Permanently locks the current active sigs into every result in this batch.
@@ -476,6 +472,44 @@ const deleteDraftBatch = async (req, res) => {
     res.json({ message: 'Draft batch and orphaned student records deleted successfully' });
   } catch (error) {
     res.status(500).json({ message: 'Error deleting draft batch', error: error.message });
+  }
+};
+
+// Delete only the selected student records from a batch (any status)
+const deleteSelectedResults = async (req, res) => {
+  try {
+    const { batchId } = req.params;
+    const { resultIds } = req.body;
+
+    if (!Array.isArray(resultIds) || resultIds.length === 0) {
+      return res.status(400).json({ message: 'No records selected' });
+    }
+    if (!resultIds.every(id => typeof id === 'string' && mongoose.Types.ObjectId.isValid(id))) {
+      return res.status(400).json({ message: 'Invalid record ID in selection' });
+    }
+
+    // Scoped to batchId so records from another batch can never be removed
+    const results = await Result.find({ _id: { $in: resultIds }, batchId }).select('student');
+    if (results.length === 0) {
+      return res.status(404).json({ message: 'Selected records not found. They may already be deleted.' });
+    }
+
+    const { deletedCount } = await Result.deleteMany({ _id: { $in: results.map(r => r._id) } });
+
+    // Remove students who have no other results left
+    const studentIds = results.map(r => r.student).filter(Boolean);
+    const stillInUse = await Result.distinct('student', { student: { $in: studentIds } });
+    const inUse = new Set(stillInUse.map(String));
+    const orphanIds = studentIds.filter(id => !inUse.has(String(id)));
+    await User.deleteMany({ _id: { $in: orphanIds }, role: 'student' });
+
+    // If the batch is now empty, remove its stored file as a full batch delete does
+    const remaining = await Result.countDocuments({ batchId });
+    if (remaining === 0) await FileUpload.deleteOne({ batchId });
+
+    res.json({ message: `${deletedCount} record(s) deleted successfully`, deletedCount, remaining });
+  } catch (error) {
+    res.status(500).json({ message: 'Error deleting selected records', error: error.message });
   }
 };
 
@@ -705,6 +739,7 @@ module.exports = {
   changeTeacherPassword,
   deleteDraftBatch,
   deleteApprovedBatch,
+  deleteSelectedResults,
   updateBatchResults,
   uploadStudentPhoto,
   getStudentPhoto,

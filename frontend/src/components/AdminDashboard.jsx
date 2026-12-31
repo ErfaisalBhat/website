@@ -1,9 +1,8 @@
-import { useState, useEffect, useRef, Fragment } from 'react';
+import { useState, useEffect, Fragment } from 'react';
 import { useAuth } from '../context/AuthContext';
 import Header from './Header';
 
 import toast from 'react-hot-toast';
-import { useReactToPrint } from 'react-to-print';
 import { 
   UsersIcon, 
   CloudArrowUpIcon, 
@@ -24,16 +23,15 @@ const API_URL = import.meta.env.VITE_API_URL || "http://localhost:5000";
 const NavItem = ({ icon: Icon, label, active, onClick, count }) => (
   <button
     onClick={onClick}
-    className={`flex items-center gap-1.5 px-2.5 py-1.5 text-sm font-semibold transition-all duration-200 whitespace-nowrap border-b-2 outline-none active:scale-[0.97] active:shadow-[0_0_12px_rgba(255,255,255,0.4)] rounded-t-sm ${
-      active
-        ? 'border-white text-white bg-[#152861]'
-        : 'border-transparent text-blue-200 hover:bg-[#152861]/50 hover:text-white'
+    aria-current={active ? 'page' : undefined}
+    className={`flex items-center gap-1.5 px-3 py-2 rounded-lg text-sm font-medium whitespace-nowrap transition-colors outline-none focus-visible:ring-2 focus-visible:ring-white/70 ${
+      active ? 'bg-white/15 text-white' : 'text-[#dbe3ed] hover:bg-white/10 hover:text-white'
     }`}
   >
-    <Icon className="w-4 h-4" />
-    <span className="tracking-wide uppercase text-[10px]">{label}</span>
+    <Icon className="w-4 h-4 shrink-0" />
+    <span>{label}</span>
     {count > 0 && (
-      <span className={`text-[9px] font-bold px-1.5 py-0.5 rounded shadow-sm ${active ? 'bg-white text-[#1e3a8a]' : 'bg-[#152861] text-white'}`}>
+      <span className={`text-xs font-semibold px-1.5 py-0.5 rounded-full leading-none ${active ? 'bg-white text-[#002147]' : 'bg-white/15 text-white'}`}>
         {count}
       </span>
     )}
@@ -72,6 +70,8 @@ const AdminDashboard = () => {
   const [isRegisterOpen, setIsRegisterOpen] = useState(true);
   const [currentBatch, setCurrentBatch] = useState(null);
   const [previewData, setPreviewData] = useState(null);
+  const [selectedResultIds, setSelectedResultIds] = useState([]);
+  const [isDeletingSelected, setIsDeletingSelected] = useState(false);
   const [newTeacher, setNewTeacher] = useState({ name: '', email: '', password: '' });
   const [isPasswordModalOpen, setIsPasswordModalOpen] = useState(false);
   const [editingTeacher, setEditingTeacher] = useState(null);
@@ -86,10 +86,11 @@ const AdminDashboard = () => {
   const [diplomaFile, setDiplomaFile] = useState(null);
   const [diplomasList, setDiplomasList] = useState([]);
   const [diplomaUploadResult, setDiplomaUploadResult] = useState(null);
-  const [selectedDiploma, setSelectedDiploma] = useState(null);
+  const [previewProgramme, setPreviewProgramme] = useState(null);
+  const [selectedDiplomaIds, setSelectedDiplomaIds] = useState([]);
+  const [isDeletingDiplomas, setIsDeletingDiplomas] = useState(false);
   const [activeDiplomaTab, setActiveDiplomaTab] = useState('upload_diploma');
   const [diplomaProgrammeName, setDiplomaProgrammeName] = useState('');
-  const [expandedProgrammes, setExpandedProgrammes] = useState({});
 
   const [activeResultUploadTab, setActiveResultUploadTab] = useState('upload_records');
   const [activeCertSignatures, setActiveCertSignatures] = useState([]);
@@ -359,13 +360,105 @@ const AdminDashboard = () => {
     }
   };
 
-  const diplomaCertRef = useRef();
+  // One batch per programme, mirroring the degree batch list
+  const diplomaBatches = Object.values(
+    diplomasList.reduce((groups, cert) => {
+      const programme = cert.programmeName || 'Uncategorised';
+      if (!groups[programme]) groups[programme] = { programme, certs: [] };
+      groups[programme].certs.push(cert);
+      return groups;
+    }, {})
+  );
+  const previewBatch = diplomaBatches.find(b => b.programme === previewProgramme);
+  // Papers always have 6 slots; only show as many as this batch actually uses
+  const previewPaperSlots = previewBatch
+    ? [0, 1, 2, 3, 4, 5].filter(i =>
+        previewBatch.certs.some(c => c.marksData?.papers?.[i]?.code || c.marksData?.papers?.[i]?.name))
+    : [];
 
-  const handlePrintDiploma = useReactToPrint({
-    contentRef: diplomaCertRef,
-    documentTitle: `${selectedDiploma?.rollNo || 'Diploma'}_Diploma`,
-    pageStyle: '@page { size: A4; margin: 0; } @media print { body { margin: 0; } }',
-  });
+  // Only count ticked rows still in the open batch (the list can refresh in the background)
+  const selectedDiplomas = previewBatch
+    ? previewBatch.certs.filter(c => selectedDiplomaIds.includes(c._id))
+    : [];
+
+  // Clear the selection whenever a different diploma batch is previewed or the preview closes
+  useEffect(() => {
+    setSelectedDiplomaIds([]);
+  }, [previewProgramme]);
+
+  const toggleDiplomaSelection = (id) => {
+    setSelectedDiplomaIds(prev => prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id]);
+  };
+
+  const handleDeleteSelectedDiplomas = async () => {
+    if (selectedDiplomas.length === 0) return;
+
+    const names = selectedDiplomas.slice(0, 5).map(c => `${c.rollNo} - ${c.candidateName}`).join('\n');
+    const more = selectedDiplomas.length > 5 ? `\n...and ${selectedDiplomas.length - 5} more` : '';
+    if (!window.confirm(`Permanently delete ${selectedDiplomas.length} selected diploma certificate(s)?\n\n${names}${more}\n\nThey will no longer be downloadable or verifiable.`)) return;
+
+    const ids = selectedDiplomas.map(c => c._id);
+    const isWholeBatch = ids.length === previewBatch.certs.length;
+    setIsDeletingDiplomas(true);
+    try {
+      const res = await fetch(`${API_URL}/api/diplomas/delete-selected`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${user.token}`
+        },
+        body: JSON.stringify({ ids })
+      });
+      const data = await res.json();
+      if (res.ok) {
+        toast.success(data.message);
+        setDiplomasList(prev => prev.filter(c => !ids.includes(c._id)));
+        setSelectedDiplomaIds(prev => prev.filter(id => !ids.includes(id)));
+        if (isWholeBatch) setPreviewProgramme(null);
+      } else {
+        toast.error(data.message);
+      }
+      fetchDiplomas();
+    } catch (err) {
+      toast.error('Error deleting selected certificates');
+    } finally {
+      setIsDeletingDiplomas(false);
+    }
+  };
+
+  const handleExportDiplomaCSV = () => {
+    if (!previewBatch) return;
+    const headers = [
+      'Roll No', 'Certificate No', 'Date of Birth', 'Student Name', "Father's Name",
+      'Course', 'Semester', 'Part', 'Academic Year', 'Session', 'Exam Flag', 'Date of Result',
+      ...previewPaperSlots.flatMap(i => [
+        `P${i + 1} Code`, `P${i + 1} Name`, `P${i + 1} IA`, `P${i + 1} TH`, `P${i + 1} PR/PW`, `P${i + 1} Result`
+      ]),
+      'Total Max', 'Total Obtained', 'Division'
+    ];
+    const rows = previewBatch.certs.map(c => {
+      const m = c.marksData || {};
+      return [
+        c.rollNo, c.certificateNo, c.dateOfBirth, c.candidateName, c.fatherName,
+        c.courseName, c.semester, m.part, c.academicYear, m.session, m.examFlag, m.dateOfResult,
+        ...previewPaperSlots.flatMap(i => {
+          const p = m.papers?.[i] || {};
+          return [p.code, p.name, p.ia, p.th, p.prpw, p.result];
+        }),
+        m.overallMax, m.overallObt, c.division
+      ];
+    });
+    const csvContent = [headers, ...rows]
+      .map(row => row.map(cell => `"${String(cell ?? '').replace(/"/g, '""')}"`).join(','))
+      .join('\n');
+
+    const url = URL.createObjectURL(new Blob([csvContent], { type: 'text/csv;charset=utf-8;' }));
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `${previewBatch.programme}_diplomas.csv`;
+    link.click();
+    URL.revokeObjectURL(url);
+  };
 
   const fetchStudents = async () => {
     try {
@@ -562,6 +655,62 @@ const AdminDashboard = () => {
       }
     } catch (err) {
       toast.error('Error deleting approved batch');
+    }
+  };
+
+  // Clear the selection whenever a different batch is previewed or the preview closes
+  useEffect(() => {
+    setSelectedResultIds([]);
+  }, [previewData?.batchId]);
+
+  const toggleResultSelection = (id) => {
+    setSelectedResultIds(prev => prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id]);
+  };
+
+  const handleDeleteSelected = async () => {
+    const selected = previewData.results.filter(r => selectedResultIds.includes(r._id));
+    if (selected.length === 0) return;
+
+    const names = selected.slice(0, 5).map(r => `${r.rollNo} - ${r.candidateNameEnglish}`).join('\n');
+    const more = selected.length > 5 ? `\n...and ${selected.length - 5} more` : '';
+    const publishedWarning = selected.some(r => r.status === 'approved')
+      ? '\n\nThese results are published. Their certificates will no longer be verifiable.'
+      : '';
+    if (!window.confirm(`Permanently delete ${selected.length} selected record(s)?\n\n${names}${more}${publishedWarning}`)) return;
+
+    const { batchId } = previewData;
+    const ids = selected.map(r => r._id);
+    setIsDeletingSelected(true);
+    try {
+      const res = await fetch(`${API_URL}/api/admin/batch/${batchId}/delete-selected`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${user.token}`
+        },
+        body: JSON.stringify({ resultIds: ids })
+      });
+      const data = await res.json();
+      if (res.ok) {
+        toast.success(data.message);
+        // Drop the rows locally so unsaved mark edits on other students are kept
+        setPreviewData(prev => {
+          if (!prev || prev.batchId !== batchId) return prev;
+          const results = prev.results.filter(r => !ids.includes(r._id));
+          return results.length ? { ...prev, results } : null;
+        });
+        setSelectedResultIds(prev => prev.filter(id => !ids.includes(id)));
+        fetchDraftBatches();
+        fetchPendingBatches();
+        fetchApprovedBatches();
+        fetchStudents();
+      } else {
+        toast.error(data.message);
+      }
+    } catch (err) {
+      toast.error('Error deleting selected records');
+    } finally {
+      setIsDeletingSelected(false);
     }
   };
 
@@ -788,35 +937,35 @@ const AdminDashboard = () => {
   };
 
   return (
-    <div className="flex flex-col h-screen bg-[#f4f6f9] font-sans overflow-hidden">
+    <div className="flex flex-col h-screen bg-slate-100 font-sans overflow-hidden">
       {/* Top Navbar */}
-      <nav className="bg-[#1e3a8a] text-white flex items-center justify-between px-6 pt-2 pb-2 z-40 shadow-lg border-b-[4px] border-white gap-4 flex-nowrap w-full overflow-x-auto hide-scrollbar">
-        <div className="flex items-center self-center pb-2 shrink-0">
-          <h1 className="text-sm font-bold tracking-wider text-white uppercase whitespace-nowrap">Admin Panel</h1>
-        </div>
+      <nav className="bg-[#002147] text-white flex items-center justify-between gap-4 px-4 md:px-6 py-2.5 shrink-0 w-full overflow-x-auto">
+        <h1 className="text-base font-semibold whitespace-nowrap shrink-0">Admin Panel</h1>
 
-        <div className="flex flex-row items-end gap-4 self-stretch justify-end flex-nowrap w-full md:w-auto">
+        <div className="flex items-center gap-4 grow shrink-0">
           {/* Segmented Flow Toggle */}
-          <div className="flex bg-[#152861] p-1 rounded-md shadow-inner self-center mb-1 shrink-0">
+          <div className="flex bg-black/20 p-1 rounded-lg shrink-0">
             <button
               onClick={() => setActiveFlow('results')}
-              className={`px-3 py-1 rounded text-[10px] font-bold transition-all uppercase tracking-wider outline-none active:scale-[0.97] active:shadow-[0_0_10px_rgba(255,255,255,0.4)] ${
-                activeFlow === 'results' ? 'bg-white text-[#1e3a8a] shadow-sm' : 'text-blue-200 hover:text-white hover:bg-white/10'
+              aria-pressed={activeFlow === 'results'}
+              className={`px-3 py-1.5 rounded-md text-sm font-semibold transition-colors outline-none focus-visible:ring-2 focus-visible:ring-white/70 ${
+                activeFlow === 'results' ? 'bg-white text-[#002147]' : 'text-[#dbe3ed] hover:text-white'
               }`}
             >
               Degree
             </button>
             <button
               onClick={() => setActiveFlow('diplomas')}
-              className={`px-3 py-1 rounded text-[10px] font-bold transition-all uppercase tracking-wider outline-none active:scale-[0.97] active:shadow-[0_0_10px_rgba(255,255,255,0.4)] ${
-                activeFlow === 'diplomas' ? 'bg-white text-[#1e3a8a] shadow-sm' : 'text-blue-200 hover:text-white hover:bg-white/10'
+              aria-pressed={activeFlow === 'diplomas'}
+              className={`px-3 py-1.5 rounded-md text-sm font-semibold transition-colors outline-none focus-visible:ring-2 focus-visible:ring-white/70 ${
+                activeFlow === 'diplomas' ? 'bg-white text-[#002147]' : 'text-[#dbe3ed] hover:text-white'
               }`}
             >
               Diplomas
             </button>
           </div>
 
-          <div className="flex items-end gap-1 flex-nowrap shrink-0">
+          <div className="flex items-center justify-evenly gap-1 grow shrink-0">
             {activeFlow === 'results' ? (
               <>
                 <NavItem
@@ -881,7 +1030,7 @@ const AdminDashboard = () => {
 
         <button
           onClick={logout}
-          className="flex items-center gap-1.5 px-3 py-1.5 ml-2 text-sm font-bold text-red-200 hover:bg-red-500 hover:text-white rounded transition-all whitespace-nowrap border border-red-500/50 shadow-sm uppercase tracking-widest text-[9px] shrink-0 outline-none active:scale-[0.97] active:shadow-[0_0_12px_rgba(239,68,68,0.5)]"
+          className="flex items-center gap-1.5 px-3 py-2 rounded-lg text-sm font-medium text-[#dbe3ed] border border-white/25 hover:bg-white/10 hover:text-white transition-colors whitespace-nowrap shrink-0 outline-none focus-visible:ring-2 focus-visible:ring-white/70"
         >
           <ArrowLeftOnRectangleIcon className="w-4 h-4" />
           <span>Logout</span>
@@ -889,20 +1038,20 @@ const AdminDashboard = () => {
       </nav>
 
       {/* Main Content */}
-      <main className="flex-1 flex flex-col min-w-0 overflow-hidden bg-[#f4f6f9] relative">
-        <div className="bg-white border-b border-gray-200 shadow-sm px-6 py-1.5 flex items-center justify-center sm:justify-start z-10 sticky top-0">
+      <main className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden">
+        <div className="bg-white border-b border-slate-200 px-6 py-1.5 flex items-center justify-center sm:justify-start shrink-0 [&_h1]:text-[#002147] [&_p]:text-slate-600">
           <Header />
         </div>
-        <div className="flex-1 overflow-auto p-4 md:p-6 relative z-0">
+        <div className="flex-1 overflow-auto p-4 md:p-6">
           <div className="max-w-7xl mx-auto">
             {activeFlow === 'results' ? (
               <>
                 {activeTab === 'upload' && (
-              <div className="bg-slate-50 p-5 md:p-6 rounded-xl border border-slate-200 shadow-sm">
+              <div className="bg-white p-5 md:p-6 rounded-xl border border-slate-200">
                 <div className="flex border-b border-slate-200 mb-5">
                   <button
                     className={`py-2 px-4 font-semibold text-sm border-b-2 transition-all ${
-                      activeResultUploadTab === 'upload_records' ? 'border-slate-800 text-slate-900' : 'border-transparent text-slate-400 hover:text-slate-600'
+                      activeResultUploadTab === 'upload_records' ? 'border-[#002147] text-slate-900' : 'border-transparent text-slate-400 hover:text-slate-600'
                     }`}
                     onClick={() => setActiveResultUploadTab('upload_records')}
                   >
@@ -910,7 +1059,7 @@ const AdminDashboard = () => {
                   </button>
                   <button
                     className={`py-2 px-4 font-semibold text-sm border-b-2 transition-all ${
-                      activeResultUploadTab === 'upload_signature' ? 'border-slate-800 text-slate-900' : 'border-transparent text-slate-400 hover:text-slate-600'
+                      activeResultUploadTab === 'upload_signature' ? 'border-[#002147] text-slate-900' : 'border-transparent text-slate-400 hover:text-slate-600'
                     }`}
                     onClick={() => setActiveResultUploadTab('upload_signature')}
                   >
@@ -941,7 +1090,7 @@ const AdminDashboard = () => {
                           className="flex items-center gap-1.5 text-xs font-semibold text-slate-700 bg-white px-3 py-1.5 rounded-lg hover:bg-slate-100 transition-all border border-slate-300 shadow-sm"
                           title="Download Degree CSV Template"
                         >
-                          <DocumentTextIcon className="w-4 h-4 text-blue-600" />
+                          <DocumentTextIcon className="w-4 h-4 text-[#002147]" />
                           Degree Template (.csv)
                         </a>
                       </div>
@@ -953,7 +1102,7 @@ const AdminDashboard = () => {
                           type="text" 
                           value={subject} 
                           onChange={(e) => setSubject(e.target.value)} 
-                          className="w-full border-slate-300 border bg-white p-2.5 text-sm rounded-lg focus:ring-1 focus:ring-slate-500 focus:border-slate-500 outline-none transition-all shadow-sm text-slate-900" 
+                          className="w-full border border-slate-300 bg-white p-2.5 text-sm rounded-lg text-slate-900 outline-none focus:ring-1 focus:ring-[#002147] focus:border-[#002147] transition-colors" 
                           placeholder="e.g. Mathematics" 
                         />
                       </div>
@@ -968,11 +1117,11 @@ const AdminDashboard = () => {
                           />
                           <CloudArrowUpIcon className="w-8 h-8 text-slate-300 mx-auto mb-2" />
                           <p className="text-xs font-medium text-slate-600">
-                            {file ? <span className="text-slate-900 font-bold">{file.name}</span> : "Click or drag to upload result sheet"}
+                            {file ? <span className="text-slate-900 font-semibold">{file.name}</span> : "Click or drag to upload result sheet"}
                           </p>
                         </div>
                       </div>
-                      <button type="submit" className="w-full bg-slate-900 text-white py-2.5 rounded-lg font-semibold text-sm hover:bg-slate-800 active:scale-[0.99] transition-all shadow-sm">
+                      <button type="submit" className="w-full bg-[#002147] text-white py-2.5 rounded-lg font-semibold text-sm hover:bg-[#12427a] active:scale-[0.99] transition-all shadow-sm">
                         Upload Records
                       </button>
                     </form>
@@ -987,7 +1136,7 @@ const AdminDashboard = () => {
                     {/* Active Signatures List */}
                     <div className="mb-6 p-5 bg-white border border-slate-200 rounded-xl shadow-sm">
                       <div className="flex items-center justify-between mb-3">
-                        <h3 className="text-xs font-bold text-slate-700 uppercase tracking-wider">Active Signatures</h3>
+                        <h3 className="text-xs font-semibold text-slate-700">Active Signatures</h3>
                       </div>
                       {activeCertSignatures.length > 0 ? (
                         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -1001,7 +1150,7 @@ const AdminDashboard = () => {
                                 />
                               </div>
                               <div className="flex items-center justify-between gap-2 mt-2">
-                                <span className="bg-slate-50 text-slate-600 border border-slate-200 px-3 py-1.5 rounded-lg text-xs font-bold shrink-0">
+                                <span className="bg-slate-50 text-slate-600 border border-slate-200 px-3 py-1.5 rounded-lg text-xs font-semibold shrink-0">
                                   {sig.signatoryLabel || sig.role}
                                 </span>
                                 <div className="flex items-center gap-2">
@@ -1009,7 +1158,7 @@ const AdminDashboard = () => {
                                   <button 
                                     type="button" 
                                     onClick={() => handleDeactivateCertSignature(sig._id)}
-                                    className="bg-red-50 text-red-600 border border-red-100 px-3 py-1.5 rounded-lg text-xs font-bold hover:bg-red-100 hover:text-red-700 transition-all active:scale-[0.98] shrink-0"
+                                    className="bg-red-50 text-red-600 border border-red-100 px-3 py-1.5 rounded-lg text-xs font-semibold hover:bg-red-100 hover:text-red-700 transition-all active:scale-[0.98] shrink-0"
                                   >
                                     Deactivate
                                   </button>
@@ -1030,7 +1179,7 @@ const AdminDashboard = () => {
                       <div>
                         <label className="block text-xs font-semibold text-slate-700 mb-1.5">Select Signature Role</label>
                         <div className="flex gap-3">
-                          <label className={`flex-1 border p-3 rounded-lg cursor-pointer transition-all ${certSignatureRole === 'O.S.D. (Examination)' ? 'border-slate-800 bg-slate-50 ring-1 ring-slate-800' : 'border-slate-300 hover:border-slate-400 bg-white'}`}>
+                          <label className={`flex-1 border p-3 rounded-lg cursor-pointer transition-all ${certSignatureRole === 'O.S.D. (Examination)' ? 'border-[#002147] bg-slate-50 ring-1 ring-[#002147]' : 'border-slate-300 hover:border-slate-400 bg-white'}`}>
                             <input 
                               type="radio" 
                               name="signatureRole" 
@@ -1048,7 +1197,7 @@ const AdminDashboard = () => {
                               className="font-semibold text-sm text-slate-900 bg-transparent outline-none w-full border-b border-transparent focus:border-slate-400 transition-colors placeholder:text-slate-400"
                             />
                           </label>
-                          <label className={`flex-1 border p-3 rounded-lg cursor-pointer transition-all ${certSignatureRole === 'Controller of Examination' ? 'border-slate-800 bg-slate-50 ring-1 ring-slate-800' : 'border-slate-300 hover:border-slate-400 bg-white'}`}>
+                          <label className={`flex-1 border p-3 rounded-lg cursor-pointer transition-all ${certSignatureRole === 'Controller of Examination' ? 'border-[#002147] bg-slate-50 ring-1 ring-[#002147]' : 'border-slate-300 hover:border-slate-400 bg-white'}`}>
                             <input 
                               type="radio" 
                               name="signatureRole" 
@@ -1091,7 +1240,7 @@ const AdminDashboard = () => {
                                 alt="Signature preview"
                                 className="max-h-20 mx-auto mb-2 object-contain mix-blend-multiply"
                               />
-                              <p className="text-xs text-slate-900 font-bold">{certSignatureFile.name}</p>
+                              <p className="text-xs text-slate-900 font-semibold">{certSignatureFile.name}</p>
                               <span className="inline-block mt-1 text-[10px] text-green-700 bg-green-50 px-2 py-0.5 rounded font-medium">
                                 Transparent PNG ready
                               </span>
@@ -1106,7 +1255,7 @@ const AdminDashboard = () => {
                         </div>
                       </div>
 
-                      <button type="submit" className="w-full bg-slate-900 text-white py-2.5 rounded-lg font-semibold text-sm hover:bg-slate-800 active:scale-[0.99] transition-all shadow-sm">
+                      <button type="submit" className="w-full bg-[#002147] text-white py-2.5 rounded-lg font-semibold text-sm hover:bg-[#12427a] active:scale-[0.99] transition-all shadow-sm">
                         Activate New Signature
                       </button>
                     </form>
@@ -1119,44 +1268,44 @@ const AdminDashboard = () => {
               <div className="space-y-4">
                 {!selectedPhotoBatch ? (
                   <>
-                    <div className="flex justify-between items-center mb-6">
-                      <h2 className="text-2xl font-bold text-gray-800">Teacher Assignment</h2>
-                      <span className="bg-blue-100 text-blue-600 px-4 py-1.5 rounded-full text-sm font-bold">
+                    <div className="flex flex-wrap justify-between items-center gap-3 mb-6">
+                      <h2 className="text-xl font-semibold text-slate-800">Teacher Assignment</h2>
+                      <span className="bg-[#dbe3ed] text-[#002147] px-4 py-1.5 rounded-full text-sm font-semibold">
                         {draftBatches.length} Available
                       </span>
                     </div>
-                    <div className="bg-white rounded-2xl shadow-sm overflow-hidden border">
+                    <div className="bg-white rounded-xl border border-slate-200 overflow-x-auto">
                       <table className="w-full text-left">
-                        <thead className="bg-gray-50 border-b">
+                        <thead className="bg-slate-50 border-b">
                           <tr>
-                            <th className="p-4 text-xs font-bold text-gray-500 uppercase">Batch Details</th>
-                            <th className="p-4 text-xs font-bold text-gray-500 uppercase">Subject</th>
-                            <th className="p-4 text-xs font-bold text-gray-500 uppercase">Students</th>
-                        <th className="p-4 text-xs font-bold text-gray-500 uppercase">Date</th>
-                            <th className="p-4 text-xs font-bold text-gray-500 uppercase">Status</th>
-                            <th className="p-4 text-xs font-bold text-gray-500 uppercase">Action</th>
+                            <th className="px-5 py-3 text-xs font-semibold text-slate-500 whitespace-nowrap">Batch Details</th>
+                            <th className="px-5 py-3 text-xs font-semibold text-slate-500 whitespace-nowrap">Subject</th>
+                            <th className="px-5 py-3 text-xs font-semibold text-slate-500 whitespace-nowrap">Students</th>
+                        <th className="px-5 py-3 text-xs font-semibold text-slate-500 whitespace-nowrap">Date</th>
+                            <th className="px-5 py-3 text-xs font-semibold text-slate-500 whitespace-nowrap">Status</th>
+                            <th className="px-5 py-3 text-xs font-semibold text-slate-500 whitespace-nowrap">Action</th>
                           </tr>
                         </thead>
                         <tbody className="divide-y">
                           {draftBatches.map((batch, index) => (
-                            <tr key={batch._id} className="hover:bg-gray-50 transition-colors">
-                              <td className="p-4">
-                                <p className="font-bold text-gray-800 font-mono text-sm">
+                            <tr key={batch._id} className="hover:bg-slate-50 transition-colors">
+                              <td className="px-5 py-3 text-sm">
+                                <p className="font-semibold text-slate-800 font-mono text-sm">
                                   #{String(batch.batchSeq || (index + 1)).padStart(2, '0')}
                                 </p>
                               </td>
-                              <td className="p-4 text-gray-600">{batch.subject}</td>
-                              <td className="p-4 text-gray-600">{batch.studentCount}</td>
-                              <td className="p-4 text-gray-500">{new Date(batch.createdAt).toLocaleDateString()}</td>
-                              <td className="p-4">
-                                <span className="bg-gray-100 text-gray-600 px-3 py-1 rounded-full text-xs font-bold">DRAFT</span>
+                              <td className="px-5 py-3 text-sm text-slate-600">{batch.subject}</td>
+                              <td className="px-5 py-3 text-sm text-slate-600">{batch.studentCount}</td>
+                              <td className="px-5 py-3 text-sm text-slate-500">{new Date(batch.createdAt).toLocaleDateString()}</td>
+                              <td className="px-5 py-3 text-sm">
+                                <span className="bg-slate-100 text-slate-600 px-3 py-1 rounded-full text-xs font-semibold">DRAFT</span>
                               </td>
-                              <td className="p-4">
+                              <td className="px-5 py-3 text-sm">
                                 <div className="flex items-center gap-4">
                                   {batch.uploader?.role === 'teacher' ? (
                                     <button 
                                       onClick={() => setCurrentBatch(batch._id)} 
-                                      className="text-green-600 font-bold hover:text-green-800 flex items-center gap-1 group"
+                                      className="text-green-600 font-semibold hover:text-green-800 flex items-center gap-1 group"
                                       title="Reassign Teacher"
                                     >
                                       {batch.uploader.name}
@@ -1164,7 +1313,7 @@ const AdminDashboard = () => {
                                   ) : (
                                     <button 
                                       onClick={() => setCurrentBatch(batch._id)} 
-                                      className="text-blue-600 font-bold hover:text-blue-800 flex items-center gap-1 group"
+                                      className="text-[#002147] font-semibold hover:text-[#12427a] flex items-center gap-1 group"
                                     >
                                       Assign Teacher
                                       <span className="transform group-hover:translate-x-1 transition-transform">→</span>
@@ -1179,7 +1328,7 @@ const AdminDashboard = () => {
                                   </button>
                                   <button 
                                     onClick={() => fetchPreview(batch._id)}
-                                    className="text-gray-500 hover:text-blue-600 p-1.5 hover:bg-blue-50 rounded-lg transition-all"
+                                    className="text-slate-500 hover:text-[#12427a] p-1.5 hover:bg-[#f0f4f8] rounded-lg transition-all"
                                     title="Preview Draft"
                                   >
                                     <EyeIcon className="w-5 h-5" />
@@ -1198,8 +1347,8 @@ const AdminDashboard = () => {
                           {draftBatches.length === 0 && (
                             <tr>
                               <td colSpan="5" className="p-12 text-center">
-                                <DocumentTextIcon className="w-12 h-12 text-gray-200 mx-auto mb-4" />
-                                <p className="text-gray-400">No Marks Submission to assign</p>
+                                <DocumentTextIcon className="w-12 h-12 text-slate-200 mx-auto mb-4" />
+                                <p className="text-slate-400">No Marks Submission to assign</p>
                               </td>
                             </tr>
                           )}
@@ -1212,30 +1361,30 @@ const AdminDashboard = () => {
                     <div className="flex items-center justify-between">
                       <button 
                         onClick={() => setSelectedPhotoBatch(null)}
-                        className="flex items-center gap-2 text-gray-500 hover:text-blue-600 font-bold transition-colors"
+                        className="flex items-center gap-2 text-slate-500 hover:text-[#12427a] font-semibold transition-colors"
                       >
                         <ArrowLeftOnRectangleIcon className="w-5 h-5 rotate-180" />
                         Back to Drafts
                       </button>
-                      <h2 className="text-2xl font-black text-gray-800 tracking-tight">{selectedPhotoBatch.subject}</h2>
-                      <div className="bg-blue-50 text-blue-600 px-4 py-1.5 rounded-full text-xs font-bold border border-blue-100">
+                      <h2 className="text-xl font-semibold text-slate-800 tracking-tight">{selectedPhotoBatch.subject}</h2>
+                      <div className="bg-[#f0f4f8] text-[#002147] px-4 py-1.5 rounded-full text-xs font-semibold border border-[#dbe3ed]">
                         {selectedPhotoBatch.results.length} Students
                       </div>
                     </div>
 
-                    <div className="bg-white rounded-2xl shadow-xl border overflow-hidden">
+                    <div className="bg-white rounded-xl border border-slate-200 overflow-x-auto">
                       <table className="w-full text-left">
-                        <thead className="bg-gray-800 text-white">
+                        <thead className="bg-slate-50 border-b">
                           <tr>
-                            <th className="p-5 text-sm font-bold uppercase tracking-wider">Student Name</th>
-                            <th className="p-5 text-sm font-bold uppercase tracking-wider text-center">Roll Number</th>
-                            <th className="p-5 text-sm font-bold uppercase tracking-wider text-right">Upload Photograph</th>
+                            <th className="px-5 py-3 text-xs font-semibold text-slate-500 whitespace-nowrap">Student Name</th>
+                            <th className="px-5 py-3 text-xs font-semibold text-slate-500 whitespace-nowrap text-center">Roll Number</th>
+                            <th className="px-5 py-3 text-xs font-semibold text-slate-500 whitespace-nowrap text-right">Upload Photograph</th>
                           </tr>
                         </thead>
-                        <tbody className="divide-y divide-gray-100">
+                        <tbody className="divide-y divide-slate-100">
                           {selectedPhotoBatch.results.map(r => (
-                            <tr key={r._id} className="hover:bg-gray-50/80 transition-colors">
-                              <td className="p-5">
+                            <tr key={r._id} className="hover:bg-slate-50/80 transition-colors">
+                              <td className="px-5 py-3 text-sm">
                                 <div className="flex items-center gap-4">
                                   {r.student?.profileImageId ? (
                                     <img 
@@ -1244,32 +1393,32 @@ const AdminDashboard = () => {
                                           ? r.student.profileImageId
                                           : `${API_URL}/uploads/${r.student.profileImageId}`
                                       }
-                                      className="w-10 h-10 rounded-full object-cover ring-2 ring-blue-100 shadow-sm" 
+                                      className="w-10 h-10 rounded-full object-cover ring-2 ring-[#dbe3ed] shadow-sm" 
                                       alt="" 
                                       referrerPolicy="no-referrer"
                                     />
                                   ) : (
-                                    <div className="w-10 h-10 rounded-full bg-gray-100 flex items-center justify-center text-gray-400 border-2 border-dashed border-gray-200">
+                                    <div className="w-10 h-10 rounded-full bg-slate-100 flex items-center justify-center text-slate-400 border-2 border-dashed border-slate-200">
                                       <PhotoIcon className="w-5 h-5" />
                                     </div>
                                   )}
                                   <div>
-                                    <p className="font-bold text-gray-800">{r.candidateNameEnglish}</p>
-                                    <p className="text-[10px] text-gray-400 uppercase font-black">{r.enrolmentNo}</p>
+                                    <p className="font-semibold text-slate-800">{r.candidateNameEnglish}</p>
+                                    <p className="text-[10px] text-slate-400 uppercase font-semibold">{r.enrolmentNo}</p>
                                   </div>
                                 </div>
                               </td>
-                              <td className="p-5 text-center font-mono font-bold text-blue-600 bg-blue-50/30">
+                              <td className="px-5 py-3 text-sm text-center font-mono font-semibold text-[#002147] bg-[#f0f4f8]/30">
                                 {r.rollNo}
                               </td>
-                              <td className="p-5 text-right">
+                              <td className="px-5 py-3 text-sm text-right">
                                 {r.status === 'approved' && r.student?.profileImageId ? (
-                                  <span className="inline-flex items-center gap-1 text-gray-500 font-bold text-sm bg-gray-100 px-4 py-2 rounded-xl cursor-not-allowed">
+                                  <span className="inline-flex items-center gap-1 text-slate-500 font-semibold text-sm bg-slate-100 px-4 py-2 rounded-xl cursor-not-allowed">
                                     <LockClosedIcon className="w-4 h-4" />
                                     Locked (Published)
                                   </span>
                                 ) : (
-                                  <label className={`cursor-pointer inline-flex items-center gap-2 px-5 py-2.5 rounded-xl text-sm font-bold active:scale-95 transition-all shadow-md ${r.student?.profileImageId ? 'bg-white text-gray-700 border border-gray-300 hover:bg-gray-50 shadow-sm' : 'bg-blue-600 text-white hover:bg-blue-700 shadow-blue-200'}`}>
+                                  <label className={`cursor-pointer inline-flex items-center gap-2 px-5 py-2.5 rounded-xl text-sm font-semibold active:scale-95 transition-all shadow-sm ${r.student?.profileImageId ? 'bg-white text-slate-700 border border-slate-300 hover:bg-slate-50 shadow-sm' : 'bg-[#002147] text-white hover:bg-[#12427a]'}`}>
                                     <CloudArrowUpIcon className="w-4 h-4" />
                                     {r.student?.profileImageId ? 'Change Photo' : 'Upload Photo'}
                                     <input 
@@ -1297,54 +1446,54 @@ const AdminDashboard = () => {
 
             {activeTab === 'pending' && (
               <div className="space-y-4">
-                <div className="flex justify-between items-center mb-6">
-                  <h2 className="text-2xl font-bold text-gray-800">Result Approval</h2>
-                  <span className="bg-yellow-100 text-yellow-700 px-4 py-1.5 rounded-full text-sm font-bold">
+                <div className="flex flex-wrap justify-between items-center gap-3 mb-6">
+                  <h2 className="text-xl font-semibold text-slate-800">Result Approval</h2>
+                  <span className="bg-yellow-100 text-yellow-700 px-4 py-1.5 rounded-full text-sm font-semibold">
                     {pendingBatches.length} Awaiting Review
                   </span>
                 </div>
-                <div className="bg-white rounded-2xl shadow-sm overflow-hidden border">
+                <div className="bg-white rounded-xl border border-slate-200 overflow-x-auto">
                    <table className="w-full text-left">
-                    <thead className="bg-gray-50 border-b">
+                    <thead className="bg-slate-50 border-b">
                       <tr>
-                        <th className="p-4 text-xs font-bold text-gray-500 uppercase">Batch Info</th>
-                        <th className="p-4 text-xs font-bold text-gray-500 uppercase">Assigned Teacher</th>
-                        <th className="p-4 text-xs font-bold text-gray-500 uppercase text-center">Students</th>
-                        <th className="p-4 text-xs font-bold text-gray-500 uppercase">Date</th>
-                        <th className="p-4 text-xs font-bold text-gray-500 uppercase text-right">Action</th>
+                        <th className="px-5 py-3 text-xs font-semibold text-slate-500 whitespace-nowrap">Batch Info</th>
+                        <th className="px-5 py-3 text-xs font-semibold text-slate-500 whitespace-nowrap">Assigned Teacher</th>
+                        <th className="px-5 py-3 text-xs font-semibold text-slate-500 whitespace-nowrap text-center">Students</th>
+                        <th className="px-5 py-3 text-xs font-semibold text-slate-500 whitespace-nowrap">Date</th>
+                        <th className="px-5 py-3 text-xs font-semibold text-slate-500 whitespace-nowrap text-right">Action</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y">
                       {pendingBatches.map(batch => (
-                        <tr key={batch._id} className="hover:bg-gray-50 transition-colors">
-                          <td className="p-4">
-                            <p className="font-bold text-gray-800">{batch.batchName}</p>
-                            <p className="text-xs text-gray-400">{batch.subject}</p>
+                        <tr key={batch._id} className="hover:bg-slate-50 transition-colors">
+                          <td className="px-5 py-3 text-sm">
+                            <p className="font-semibold text-slate-800">{batch.batchName}</p>
+                            <p className="text-xs text-slate-400">{batch.subject}</p>
                           </td>
-                          <td className="p-4">
+                          <td className="px-5 py-3 text-sm">
                             <div className="flex items-center gap-2">
-                              <div className="w-8 h-8 rounded-full bg-blue-50 text-blue-600 flex items-center justify-center font-bold text-xs">
+                              <div className="w-8 h-8 rounded-full bg-[#f0f4f8] text-[#002147] flex items-center justify-center font-semibold text-xs">
                                 {(batch.teacher?.name || 'T').charAt(0).toUpperCase()}
                               </div>
-                              <span className="text-gray-700">{batch.teacher?.name || '—'}</span>
+                              <span className="text-slate-700">{batch.teacher?.name || '—'}</span>
                             </div>
                           </td>
-                          <td className="p-4 text-center text-gray-600">{batch.studentCount}</td>
-                          <td className="p-4 text-gray-500">
+                          <td className="px-5 py-3 text-sm text-center text-slate-600">{batch.studentCount}</td>
+                          <td className="px-5 py-3 text-sm text-slate-500">
                             {batch.submittedAt ? new Date(batch.submittedAt).toLocaleDateString() : '—'}
                           </td>
-                          <td className="p-4">
+                          <td className="px-5 py-3 text-sm">
                             <div className="flex justify-end gap-2">
-                              <button onClick={() => fetchPreview(batch._id)} className="px-4 py-2 text-sm font-bold bg-gray-100 hover:bg-gray-200 rounded-lg transition-colors">Preview</button>
-                              <button onClick={() => handleApproval(batch._id, 'approve')} className="px-4 py-2 text-sm font-bold bg-green-600 text-white hover:bg-green-700 rounded-lg transition-colors">Approve</button>
-                              <button onClick={() => handleApproval(batch._id, 'disapprove')} className="px-4 py-2 text-sm font-bold bg-red-600 text-white hover:bg-red-700 rounded-lg transition-colors">Reject</button>
+                              <button onClick={() => fetchPreview(batch._id)} className="px-4 py-2 text-sm font-semibold bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors">Preview</button>
+                              <button onClick={() => handleApproval(batch._id, 'approve')} className="px-4 py-2 text-sm font-semibold bg-emerald-700 text-white hover:bg-emerald-800 rounded-lg transition-colors">Approve</button>
+                              <button onClick={() => handleApproval(batch._id, 'disapprove')} className="px-4 py-2 text-sm font-semibold bg-white text-red-700 border border-red-200 hover:bg-red-50 rounded-lg transition-colors">Reject</button>
                             </div>
                           </td>
                         </tr>
                       ))}
                       {pendingBatches.length === 0 && (
                         <tr>
-                          <td colSpan="5" className="p-12 text-center text-gray-400">No batches Result Approval</td>
+                          <td colSpan="5" className="p-12 text-center text-slate-400">No batches Result Approval</td>
                         </tr>
                       )}
                     </tbody>
@@ -1357,33 +1506,33 @@ const AdminDashboard = () => {
               <div className="space-y-4">
                 {!selectedPhotoBatch ? (
                   <>
-                    <div className="flex justify-between items-center mb-6">
-                      <h2 className="text-2xl font-bold text-gray-800">Published Results</h2>
+                    <div className="flex flex-wrap justify-between items-center gap-3 mb-6">
+                      <h2 className="text-xl font-semibold text-slate-800">Published Results</h2>
                       <div className="flex items-center gap-3">
                         <button
                           onClick={() => setPublishedFilter(publishedFilter === 'approved' ? 'all' : 'approved')}
-                          className={`px-3 py-1.5 rounded-full text-xs font-bold transition-all ${publishedFilter === 'approved' ? 'bg-green-600 text-white ring-2 ring-green-400' : 'bg-green-100 text-green-700 hover:bg-green-200'}`}
+                          className={`px-3 py-1.5 rounded-full text-xs font-semibold transition-all ${publishedFilter === 'approved' ? 'bg-green-600 text-white ring-2 ring-green-400' : 'bg-green-100 text-green-700 hover:bg-green-200'}`}
                         >
                           {approvedBatches.filter(b => b.status === 'approved').length} Approved
                         </button>
                         <button
                           onClick={() => setPublishedFilter(publishedFilter === 'disapproved' ? 'all' : 'disapproved')}
-                          className={`px-3 py-1.5 rounded-full text-xs font-bold transition-all ${publishedFilter === 'disapproved' ? 'bg-red-600 text-white ring-2 ring-red-400' : 'bg-red-100 text-red-700 hover:bg-red-200'}`}
+                          className={`px-3 py-1.5 rounded-full text-xs font-semibold transition-all ${publishedFilter === 'disapproved' ? 'bg-red-600 text-white ring-2 ring-red-400' : 'bg-red-100 text-red-700 hover:bg-red-200'}`}
                         >
                           {approvedBatches.filter(b => b.status === 'disapproved').length} Disapproved
                         </button>
                       </div>
                     </div>
-                    <div className="bg-white rounded-2xl shadow-sm overflow-hidden border">
+                    <div className="bg-white rounded-xl border border-slate-200 overflow-x-auto">
                        <table className="w-full text-left">
-                        <thead className="bg-gray-50 border-b">
+                        <thead className="bg-slate-50 border-b">
                           <tr>
-                            <th className="p-4 text-xs font-bold text-gray-500 uppercase">Batch Info</th>
-                            <th className="p-4 text-xs font-bold text-gray-500 uppercase">Assigned Teacher</th>
-                            <th className="p-4 text-xs font-bold text-gray-500 uppercase text-center">Students</th>
-                            <th className="p-4 text-xs font-bold text-gray-500 uppercase">Date</th>
-                            <th className="p-4 text-xs font-bold text-gray-500 uppercase text-center">Status</th>
-                            <th className="p-4 text-xs font-bold text-gray-500 uppercase text-right">Action</th>
+                            <th className="px-5 py-3 text-xs font-semibold text-slate-500 whitespace-nowrap">Batch Info</th>
+                            <th className="px-5 py-3 text-xs font-semibold text-slate-500 whitespace-nowrap">Assigned Teacher</th>
+                            <th className="px-5 py-3 text-xs font-semibold text-slate-500 whitespace-nowrap text-center">Students</th>
+                            <th className="px-5 py-3 text-xs font-semibold text-slate-500 whitespace-nowrap">Date</th>
+                            <th className="px-5 py-3 text-xs font-semibold text-slate-500 whitespace-nowrap text-center">Status</th>
+                            <th className="px-5 py-3 text-xs font-semibold text-slate-500 whitespace-nowrap text-right">Action</th>
                           </tr>
                         </thead>
                         <tbody className="divide-y">
@@ -1395,23 +1544,23 @@ const AdminDashboard = () => {
                               className={`transition-colors ${
                                 batch.status === 'disapproved'
                                   ? 'bg-red-50/60 hover:bg-red-50'
-                                  : 'hover:bg-gray-50'
+                                  : 'hover:bg-slate-50'
                               }`}
                             >
-                              <td className="p-4">
-                                <p className="font-bold text-gray-800">{batch.batchName?.split(' - ')[0] ?? batch.batchName}</p>
-                                <p className="text-xs text-gray-400">{batch.subject}</p>
+                              <td className="px-5 py-3 text-sm">
+                                <p className="font-semibold text-slate-800">{batch.batchName?.split(' - ')[0] ?? batch.batchName}</p>
+                                <p className="text-xs text-slate-400">{batch.subject}</p>
                               </td>
-                              <td className="p-4">
+                              <td className="px-5 py-3 text-sm">
                                 <div className="flex items-center gap-2">
-                                  <div className={`w-8 h-8 rounded-full flex items-center justify-center font-bold text-xs ${batch.status === 'disapproved' ? 'bg-red-100 text-red-600' : 'bg-blue-50 text-blue-600'}`}>
+                                  <div className={`w-8 h-8 rounded-full flex items-center justify-center font-semibold text-xs ${batch.status === 'disapproved' ? 'bg-red-100 text-red-600' : 'bg-[#f0f4f8] text-[#002147]'}`}>
                                     {(batch.teacher?.name || 'T').charAt(0).toUpperCase()}
                                   </div>
-                                  <span className="text-gray-700">{batch.teacher?.name || '—'}</span>
+                                  <span className="text-slate-700">{batch.teacher?.name || '—'}</span>
                                 </div>
                               </td>
-                              <td className="p-4 text-center text-gray-600">{batch.studentCount}</td>
-                              <td className="p-4 text-gray-500">
+                              <td className="px-5 py-3 text-sm text-center text-slate-600">{batch.studentCount}</td>
+                              <td className="px-5 py-3 text-sm text-slate-500">
                                 {(() => {
                                   const d = batch.status === 'disapproved'
                                     ? batch.disapprovedAt || batch.approvedAt || batch.submittedAt || batch.createdAt
@@ -1419,24 +1568,24 @@ const AdminDashboard = () => {
                                   return d ? new Date(d).toLocaleDateString() : '—';
                                 })()}
                               </td>
-                              <td className="p-4 text-center">
+                              <td className="px-5 py-3 text-sm text-center">
                                 {batch.status === 'disapproved' ? (
-                                  <span className="inline-flex items-center gap-1.5 px-3 py-1 text-[10px] font-bold uppercase tracking-widest border bg-red-50 text-red-700 border-red-200 rounded-full">
+                                  <span className="inline-flex items-center gap-1.5 px-3 py-1 text-[10px] font-semibold border bg-red-50 text-red-700 border-red-200 rounded-full">
                                     <span className="w-1.5 h-1.5 rounded-full bg-red-500 inline-block" />
                                     Disapproved
                                   </span>
                                 ) : (
-                                  <span className="inline-flex items-center gap-1.5 px-3 py-1 text-[10px] font-bold uppercase tracking-widest border bg-emerald-50 text-emerald-700 border-emerald-200 rounded-full">
+                                  <span className="inline-flex items-center gap-1.5 px-3 py-1 text-[10px] font-semibold border bg-emerald-50 text-emerald-700 border-emerald-200 rounded-full">
                                     <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 inline-block" />
                                     Approved
                                   </span>
                                 )}
                               </td>
-                              <td className="p-4">
+                              <td className="px-5 py-3 text-sm">
                                 <div className="flex justify-end gap-2 items-center">
                                   <button
                                     onClick={() => fetchPreview(batch._id)}
-                                    className="text-blue-500 hover:text-blue-700 p-1.5 hover:bg-blue-50 rounded-lg transition-all"
+                                    className="text-[#002147] hover:text-[#12427a] p-1.5 hover:bg-[#f0f4f8] rounded-lg transition-all"
                                     title="Preview Results"
                                   >
                                     <EyeIcon className="w-5 h-5" />
@@ -1454,7 +1603,7 @@ const AdminDashboard = () => {
                           ))}
                           {approvedBatches.filter(b => publishedFilter === 'all' || b.status === publishedFilter).length === 0 && (
                             <tr>
-                              <td colSpan="6" className="p-12 text-center text-gray-400">No Published Results found</td>
+                              <td colSpan="6" className="p-12 text-center text-slate-400">No Published Results found</td>
                             </tr>
                           )}
                         </tbody>
@@ -1466,30 +1615,30 @@ const AdminDashboard = () => {
                     <div className="flex items-center justify-between">
                       <button 
                         onClick={() => setSelectedPhotoBatch(null)}
-                        className="flex items-center gap-2 text-gray-500 hover:text-blue-600 font-bold transition-colors"
+                        className="flex items-center gap-2 text-slate-500 hover:text-[#12427a] font-semibold transition-colors"
                       >
                         <ArrowLeftOnRectangleIcon className="w-5 h-5 rotate-180" />
                         Back to Approved
                       </button>
-                      <h2 className="text-2xl font-black text-gray-800 tracking-tight">{selectedPhotoBatch.subject}</h2>
-                      <div className="bg-blue-50 text-blue-600 px-4 py-1.5 rounded-full text-xs font-bold border border-blue-100">
+                      <h2 className="text-xl font-semibold text-slate-800 tracking-tight">{selectedPhotoBatch.subject}</h2>
+                      <div className="bg-[#f0f4f8] text-[#002147] px-4 py-1.5 rounded-full text-xs font-semibold border border-[#dbe3ed]">
                         {selectedPhotoBatch.results.length} Students
                       </div>
                     </div>
 
-                    <div className="bg-white rounded-2xl shadow-xl border overflow-hidden">
+                    <div className="bg-white rounded-xl border border-slate-200 overflow-x-auto">
                       <table className="w-full text-left">
-                        <thead className="bg-gray-800 text-white">
+                        <thead className="bg-slate-50 border-b">
                           <tr>
-                            <th className="p-5 text-sm font-bold uppercase tracking-wider">Student Name</th>
-                            <th className="p-5 text-sm font-bold uppercase tracking-wider text-center">Roll Number</th>
-                            <th className="p-5 text-sm font-bold uppercase tracking-wider text-right">Upload Photograph</th>
+                            <th className="px-5 py-3 text-xs font-semibold text-slate-500 whitespace-nowrap">Student Name</th>
+                            <th className="px-5 py-3 text-xs font-semibold text-slate-500 whitespace-nowrap text-center">Roll Number</th>
+                            <th className="px-5 py-3 text-xs font-semibold text-slate-500 whitespace-nowrap text-right">Upload Photograph</th>
                           </tr>
                         </thead>
-                        <tbody className="divide-y divide-gray-100">
+                        <tbody className="divide-y divide-slate-100">
                           {selectedPhotoBatch.results.map(r => (
-                            <tr key={r._id} className="hover:bg-gray-50/80 transition-colors">
-                              <td className="p-5">
+                            <tr key={r._id} className="hover:bg-slate-50/80 transition-colors">
+                              <td className="px-5 py-3 text-sm">
                                 <div className="flex items-center gap-4">
                                   {r.student?.profileImageId ? (
                                     <img 
@@ -1498,26 +1647,26 @@ const AdminDashboard = () => {
                                           ? r.student.profileImageId
                                           : `${API_URL}/uploads/${r.student.profileImageId}`
                                       }
-                                      className="w-10 h-10 rounded-full object-cover ring-2 ring-blue-100 shadow-sm" 
+                                      className="w-10 h-10 rounded-full object-cover ring-2 ring-[#dbe3ed] shadow-sm" 
                                       alt="" 
                                       referrerPolicy="no-referrer"
                                     />
                                   ) : (
-                                    <div className="w-10 h-10 rounded-full bg-gray-100 flex items-center justify-center text-gray-400 border-2 border-dashed border-gray-200">
+                                    <div className="w-10 h-10 rounded-full bg-slate-100 flex items-center justify-center text-slate-400 border-2 border-dashed border-slate-200">
                                       <PhotoIcon className="w-5 h-5" />
                                     </div>
                                   )}
                                   <div>
-                                    <p className="font-bold text-gray-800">{r.candidateNameEnglish}</p>
-                                    <p className="text-[10px] text-gray-400 uppercase font-black">{r.enrolmentNo}</p>
+                                    <p className="font-semibold text-slate-800">{r.candidateNameEnglish}</p>
+                                    <p className="text-[10px] text-slate-400 uppercase font-semibold">{r.enrolmentNo}</p>
                                   </div>
                                 </div>
                               </td>
-                              <td className="p-5 text-center font-mono font-bold text-blue-600 bg-blue-50/30">
+                              <td className="px-5 py-3 text-sm text-center font-mono font-semibold text-[#002147] bg-[#f0f4f8]/30">
                                 {r.rollNo}
                               </td>
-                              <td className="p-5 text-right">
-                                <span className="inline-flex items-center gap-1 text-gray-500 font-bold text-sm bg-gray-100 px-4 py-2 rounded-lg cursor-not-allowed">
+                              <td className="px-5 py-3 text-sm text-right">
+                                <span className="inline-flex items-center gap-1 text-slate-500 font-semibold text-sm bg-slate-100 px-4 py-2 rounded-lg cursor-not-allowed">
                                   <LockClosedIcon className="w-4 h-4" />
                                   Locked (Published)
                                 </span>
@@ -1534,33 +1683,33 @@ const AdminDashboard = () => {
 
 
             {activeTab === 'teachers' && (
-              <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
+              <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 items-start">
                 <div className="lg:col-span-2 lg:order-1">
-                  <div className="bg-white rounded-2xl shadow-sm overflow-hidden border">
+                  <div className="bg-white rounded-xl border border-slate-200 overflow-x-auto">
                     <table className="w-full text-left">
-                      <thead className="bg-gray-50 border-b">
+                      <thead className="bg-slate-50 border-b">
                         <tr>
-                          <th className="p-4 text-xs font-bold text-gray-500 uppercase">Teacher</th>
-                          <th className="p-4 text-xs font-bold text-gray-500 uppercase">Contact</th>
-                          <th className="p-4 text-xs font-bold text-gray-500 uppercase text-right">Action</th>
+                          <th className="px-5 py-3 text-xs font-semibold text-slate-500 whitespace-nowrap">Teacher</th>
+                          <th className="px-5 py-3 text-xs font-semibold text-slate-500 whitespace-nowrap">Contact</th>
+                          <th className="px-5 py-3 text-xs font-semibold text-slate-500 whitespace-nowrap text-right">Action</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y">
                         {teachers.map(teacher => (
-                          <tr key={teacher._id} className="hover:bg-gray-50">
-                            <td className="p-4">
+                          <tr key={teacher._id} className="hover:bg-slate-50">
+                            <td className="px-5 py-3 text-sm">
                               <div className="flex items-center gap-3">
-                                <div className="w-10 h-10 rounded-full bg-indigo-50 text-indigo-600 flex items-center justify-center font-bold">
+                                <div className="w-10 h-10 rounded-full bg-[#f0f4f8] text-[#002147] flex items-center justify-center font-semibold">
                                   {(teacher.name || teacher.email || 'T').charAt(0).toUpperCase()}
                                 </div>
-                                <span className="font-bold text-gray-800">{teacher.name || '—'}</span>
+                                <span className="font-semibold text-slate-800">{teacher.name || '—'}</span>
                               </div>
                             </td>
-                            <td className="p-4 text-gray-500 text-sm">{teacher.email}</td>
-                            <td className="p-4 text-right">
+                            <td className="px-5 py-3 text-sm text-slate-500 text-sm">{teacher.email}</td>
+                            <td className="px-5 py-3 text-sm text-right">
                               <div className="flex justify-end gap-3">
-                                <button onClick={() => { setEditingTeacher(teacher); setIsPasswordModalOpen(true); }} className="text-blue-600 font-bold text-sm hover:underline">Reset</button>
-                                <button onClick={() => handleRemoveTeacher(teacher._id)} className="text-red-600 font-bold text-sm hover:underline">Delete</button>
+                                <button onClick={() => { setEditingTeacher(teacher); setIsPasswordModalOpen(true); }} className="text-[#002147] font-semibold text-sm hover:underline">Reset</button>
+                                <button onClick={() => handleRemoveTeacher(teacher._id)} className="text-red-600 font-semibold text-sm hover:underline">Delete</button>
                               </div>
                             </td>
                           </tr>
@@ -1571,29 +1720,29 @@ const AdminDashboard = () => {
                 </div>
 
                 <div className="lg:col-span-1 lg:order-2">
-                  <div className="bg-white rounded-2xl shadow-sm border sticky top-8 overflow-hidden">
+                  <div className="bg-white rounded-xl shadow-sm border sticky top-8 overflow-hidden">
                     <button
                       onClick={() => setIsRegisterOpen(!isRegisterOpen)}
                       className="w-full flex items-center justify-between p-6 text-left"
                     >
-                      <h2 className="text-xl font-bold text-gray-800">Register Teacher</h2>
-                      <span className={`transform transition-transform duration-200 text-gray-400 ${isRegisterOpen ? 'rotate-180' : ''}`}>▼</span>
+                      <h2 className="text-xl font-semibold text-slate-800">Register Teacher</h2>
+                      <span className={`transform transition-transform duration-200 text-slate-400 ${isRegisterOpen ? 'rotate-180' : ''}`}>▼</span>
                     </button>
                     {isRegisterOpen && (
                       <form onSubmit={handleAddTeacher} className="space-y-4 px-6 pb-6">
                         <div>
-                          <label className="block text-xs font-bold text-gray-400 uppercase mb-1 ml-1">Full Name</label>
-                          <input type="text" placeholder="John Doe" value={newTeacher.name} onChange={(e) => setNewTeacher({...newTeacher, name: e.target.value})} className="w-full border-gray-100 bg-gray-50 border p-3 rounded-xl outline-none focus:bg-white focus:ring-2 focus:ring-blue-500 transition-all" required />
+                          <label className="block text-xs font-semibold text-slate-700 mb-1.5">Full Name</label>
+                          <input type="text" placeholder="John Doe" value={newTeacher.name} onChange={(e) => setNewTeacher({...newTeacher, name: e.target.value})} className="w-full border border-slate-300 bg-white p-2.5 text-sm rounded-lg text-slate-900 outline-none focus:ring-1 focus:ring-[#002147] focus:border-[#002147] transition-colors" required />
                         </div>
                         <div>
-                          <label className="block text-xs font-bold text-gray-400 uppercase mb-1 ml-1">Email Address</label>
-                          <input type="email" placeholder="john@example.com" value={newTeacher.email} onChange={(e) => setNewTeacher({...newTeacher, email: e.target.value})} className="w-full border-gray-100 bg-gray-50 border p-3 rounded-xl outline-none focus:bg-white focus:ring-2 focus:ring-blue-500 transition-all" required />
+                          <label className="block text-xs font-semibold text-slate-700 mb-1.5">Email Address</label>
+                          <input type="email" placeholder="john@example.com" value={newTeacher.email} onChange={(e) => setNewTeacher({...newTeacher, email: e.target.value})} className="w-full border border-slate-300 bg-white p-2.5 text-sm rounded-lg text-slate-900 outline-none focus:ring-1 focus:ring-[#002147] focus:border-[#002147] transition-colors" required />
                         </div>
                         <div>
-                          <label className="block text-xs font-bold text-gray-400 uppercase mb-1 ml-1">Password</label>
-                          <input type="password" placeholder="••••••••" value={newTeacher.password} onChange={(e) => setNewTeacher({...newTeacher, password: e.target.value})} className="w-full border-gray-100 bg-gray-50 border p-3 rounded-xl outline-none focus:bg-white focus:ring-2 focus:ring-blue-500 transition-all" required />
+                          <label className="block text-xs font-semibold text-slate-700 mb-1.5">Password</label>
+                          <input type="password" placeholder="••••••••" value={newTeacher.password} onChange={(e) => setNewTeacher({...newTeacher, password: e.target.value})} className="w-full border border-slate-300 bg-white p-2.5 text-sm rounded-lg text-slate-900 outline-none focus:ring-1 focus:ring-[#002147] focus:border-[#002147] transition-colors" required />
                         </div>
-                        <button type="submit" className="w-full bg-blue-600 text-white py-3 rounded-xl font-bold hover:bg-blue-700 transition-all shadow-md">Create Account</button>
+                        <button type="submit" className="w-full bg-[#002147] text-white py-2.5 rounded-lg text-sm font-semibold hover:bg-[#12427a] transition-all shadow-sm">Create Account</button>
                       </form>
                     )}
                   </div>
@@ -1604,17 +1753,17 @@ const AdminDashboard = () => {
             ) : (
               <>
                  {activeDiplomaTab === 'upload_diploma' && (
-                  <div className="bg-white p-8 rounded-2xl shadow-sm border">
-                    <div className="flex justify-between items-start mb-6">
+                  <div className="bg-white p-5 md:p-6 rounded-xl border border-slate-200">
+                    <div className="flex justify-between items-start mb-5">
                       <div>
-                        <h2 className="text-2xl font-bold text-gray-800">Upload Diploma Certificates</h2>
-                        <p className="text-gray-500">Create new verified diplomas by uploading a CSV file.</p>
+                        <h2 className="text-xl font-semibold tracking-tight text-slate-900">Upload Diploma Records</h2>
+                        <p className="text-xs text-slate-500 mt-0.5">Upload diploma examination records via CSV</p>
                       </div>
                     </div>
-                    <form onSubmit={handleDiplomaUploadSubmit} className="space-y-6">
+                    <form onSubmit={handleDiplomaUploadSubmit} className="space-y-4">
                       {/* Programme Name Field */}
                       <div>
-                        <label className="block text-sm font-semibold text-gray-700 mb-2">
+                        <label className="block text-xs font-semibold text-slate-700 mb-1.5">
                           Programme Name <span className="text-red-500">*</span>
                         </label>
                         <input
@@ -1622,29 +1771,29 @@ const AdminDashboard = () => {
                           value={diplomaProgrammeName}
                           onChange={(e) => setDiplomaProgrammeName(e.target.value)}
                           placeholder="e.g. Bachelor of Computer Applications (BCA)"
-                          className="w-full border border-gray-300 rounded-xl px-4 py-3 text-sm text-gray-800 focus:outline-none focus:ring-2 focus:ring-blue-400 focus:border-transparent transition-all"
+                          className="w-full border border-slate-300 bg-white p-2.5 text-sm rounded-lg text-slate-900 outline-none focus:ring-1 focus:ring-[#002147] focus:border-[#002147] transition-colors"
                           required
                         />
-                        <p className="text-xs text-gray-400 mt-1">This name will be used to group students in the Certificates list.</p>
+                        <p className="text-[11px] text-slate-500 mt-1">This name will be used to group students in the Certificates list.</p>
                       </div>
 
                       {/* CSV File Upload */}
                       <div>
-                        <label className="block text-sm font-semibold text-gray-700 mb-2">CSV File <span className="text-red-500">*</span></label>
-                        <div className="border-2 border-dashed border-gray-200 rounded-xl p-8 text-center hover:border-blue-400 transition-all cursor-pointer relative">
-                          <input 
-                            type="file" 
-                            onChange={(e) => setDiplomaFile(e.target.files[0])} 
-                            className="absolute inset-0 opacity-0 cursor-pointer" 
-                            accept=".csv" 
+                        <label className="block text-xs font-semibold text-slate-700 mb-1.5">CSV File <span className="text-red-500">*</span></label>
+                        <div className="bg-white border-2 border-dashed border-slate-300 rounded-lg p-6 text-center hover:border-slate-500 transition-all cursor-pointer relative">
+                          <input
+                            type="file"
+                            onChange={(e) => setDiplomaFile(e.target.files[0])}
+                            className="absolute inset-0 opacity-0 cursor-pointer"
+                            accept=".csv"
                           />
-                          <CloudArrowUpIcon className="w-12 h-12 text-gray-300 mx-auto mb-4" />
-                          <p className="text-sm text-gray-600">
-                            {diplomaFile ? <span className="text-blue-600 font-bold">{diplomaFile.name}</span> : "Click or drag to upload Diploma CSV"}
+                          <CloudArrowUpIcon className="w-8 h-8 text-slate-300 mx-auto mb-2" />
+                          <p className="text-xs font-medium text-slate-600">
+                            {diplomaFile ? <span className="text-slate-900 font-semibold">{diplomaFile.name}</span> : "Click or drag to upload Diploma CSV"}
                           </p>
                         </div>
                       </div>
-                      <button type="submit" className="w-full bg-blue-600 text-white py-4 rounded-xl font-bold hover:bg-blue-700 transform active:scale-[0.98] transition-all shadow-lg">
+                      <button type="submit" className="w-full bg-[#002147] text-white py-2.5 rounded-lg font-semibold text-sm hover:bg-[#12427a] active:scale-[0.99] transition-all shadow-sm">
                         Upload Diploma Records
                       </button>
 
@@ -1683,19 +1832,19 @@ const AdminDashboard = () => {
                           a.click();
                           URL.revokeObjectURL(url);
                         }}
-                        className="w-full border-2 border-dashed border-gray-300 text-gray-500 py-3 rounded-xl font-semibold hover:border-blue-400 hover:text-blue-600 transition-all flex items-center justify-center gap-2 text-sm"
+                        className="w-full bg-white border border-slate-300 text-slate-700 py-2.5 rounded-lg font-semibold hover:bg-slate-100 transition-all flex items-center justify-center gap-2 text-sm shadow-sm"
                       >
-                        <DocumentTextIcon className="w-4 h-4" />
+                        <DocumentTextIcon className="w-4 h-4 text-[#002147]" />
                         Download Sample CSV Template
                       </button>
                     </form>
 
                     {diplomaUploadResult && (
-                      <div className="mt-8 p-6 bg-gray-50 border rounded-xl">
-                        <h3 className="text-lg font-bold text-gray-800 mb-2">Upload Report</h3>
-                        <div className="flex gap-4 mb-4">
-                          <span className="bg-green-100 text-green-800 px-3 py-1 rounded text-xs font-bold">Processed: {diplomaUploadResult.processedCount}</span>
-                          <span className="bg-red-100 text-red-800 px-3 py-1 rounded text-xs font-bold">Failed: {diplomaUploadResult.failedCount}</span>
+                      <div className="mt-6 p-5 bg-white border border-slate-200 rounded-xl shadow-sm">
+                        <h3 className="text-xs font-semibold text-slate-700 mb-3">Upload Report</h3>
+                        <div className="flex gap-3 mb-3">
+                          <span className="bg-green-100 text-green-800 px-3 py-1 rounded text-xs font-semibold">Processed: {diplomaUploadResult.processedCount}</span>
+                          <span className="bg-red-100 text-red-800 px-3 py-1 rounded text-xs font-semibold">Failed: {diplomaUploadResult.failedCount}</span>
                         </div>
                         {diplomaUploadResult.errors && diplomaUploadResult.errors.length > 0 && (
                           <div className="max-h-60 overflow-y-auto border border-red-200 bg-red-50 rounded-xl p-4 space-y-2">
@@ -1713,10 +1862,10 @@ const AdminDashboard = () => {
 
                 {activeDiplomaTab === 'list_diploma' && (
                   <div className="space-y-4">
-                    <div className="flex justify-between items-center mb-6">
+                    <div className="flex flex-wrap justify-between items-center gap-3 mb-6">
                       <div>
-                        <h2 className="text-2xl font-bold text-gray-800">Diploma Certificates</h2>
-                        <p className="text-gray-500">Grouped by Programme. Click a programme to view its students.</p>
+                        <h2 className="text-xl font-semibold text-slate-800">Diploma Certificates</h2>
+                        <p className="text-slate-500">Grouped by Programme. Preview a batch to view all its students.</p>
                       </div>
                       <button
                         onClick={async () => {
@@ -1742,140 +1891,101 @@ const AdminDashboard = () => {
                             toast.error('Bulk download failed', { id: toastId });
                           }
                         }}
-                        className="bg-blue-600 text-white px-5 py-2.5 rounded-xl font-bold hover:bg-blue-700 shadow-md flex items-center gap-2 text-sm border"
+                        className="bg-[#002147] text-white px-4 py-2.5 rounded-lg font-semibold hover:bg-[#12427a] active:scale-[0.99] transition-all shadow-sm flex items-center gap-2 text-sm"
                       >
                         <CloudArrowUpIcon className="w-5 h-5" />
                         Download Bulk ZIP
                       </button>
                     </div>
 
-                    {diplomasList.length === 0 ? (
-                      <div className="bg-white rounded-2xl shadow-sm border p-12 text-center text-gray-400">
-                        No Diploma Certificates generated yet.
-                      </div>
-                    ) : (
-                      <div className="space-y-3">
-                        {/* Group diplomas by programmeName */}
-                        {(() => {
-                          const groups = {};
-                          diplomasList.forEach((cert) => {
-                            const key = cert.programmeName || 'Uncategorised';
-                            if (!groups[key]) groups[key] = [];
-                            groups[key].push(cert);
-                          });
-                          return Object.entries(groups).map(([programme, certs]) => (
-                            <div key={programme} className="bg-white rounded-2xl shadow-sm border overflow-hidden">
-                              {/* Programme Header / Dropdown Toggle */}
-                              <button
-                                onClick={() =>
-                                  setExpandedProgrammes((prev) => ({
-                                    ...prev,
-                                    [programme]: !prev[programme]
-                                  }))
-                                }
-                                className="w-full flex items-center justify-between px-6 py-4 hover:bg-gray-50 transition-colors text-left"
-                              >
-                                <div className="flex items-center gap-3">
-                                  <CheckBadgeIcon className="w-5 h-5 text-blue-500 shrink-0" />
-                                  <div>
-                                    <p className="font-bold text-gray-800 text-base">{programme}</p>
-                                    <p className="text-xs text-gray-400 mt-0.5">{certs.length} student{certs.length !== 1 ? 's' : ''}</p>
-                                  </div>
+                    <div className="bg-white rounded-xl border border-slate-200 overflow-x-auto">
+                      <table className="w-full text-left">
+                        <thead className="bg-slate-50 border-b">
+                          <tr>
+                            <th className="px-5 py-3 text-xs font-semibold text-slate-500 whitespace-nowrap">Programme</th>
+                            <th className="px-5 py-3 text-xs font-semibold text-slate-500 whitespace-nowrap text-center">Students</th>
+                            <th className="px-5 py-3 text-xs font-semibold text-slate-500 whitespace-nowrap">Last Upload</th>
+                            <th className="px-5 py-3 text-xs font-semibold text-slate-500 whitespace-nowrap text-right">Action</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y">
+                          {diplomaBatches.map(({ programme, certs }) => (
+                            <tr key={programme} className="hover:bg-slate-50 transition-colors">
+                              <td className="px-5 py-3 text-sm">
+                                <p className="font-semibold text-slate-800">{programme}</p>
+                                <p className="text-xs text-slate-400">{[...new Set(certs.map(c => c.courseName))].join(', ')}</p>
+                              </td>
+                              <td className="px-5 py-3 text-sm text-center text-slate-600">{certs.length}</td>
+                              {/* The list API returns newest first */}
+                              <td className="px-5 py-3 text-sm text-slate-500">{new Date(certs[0].createdAt).toLocaleDateString()}</td>
+                              <td className="px-5 py-3 text-sm">
+                                <div className="flex justify-end">
+                                  <button
+                                    onClick={() => setPreviewProgramme(programme)}
+                                    className="text-[#002147] hover:text-[#12427a] p-1.5 hover:bg-[#f0f4f8] rounded-lg transition-all"
+                                    title="Preview Batch"
+                                  >
+                                    <EyeIcon className="w-5 h-5" />
+                                  </button>
                                 </div>
-                                <span className={`text-gray-400 transition-transform duration-200 ${expandedProgrammes[programme] ? 'rotate-180' : ''}`}>
-                                  <svg xmlns="http://www.w3.org/2000/svg" className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                                    <path strokeLinecap="round" strokeLinejoin="round" d="M19 9l-7 7-7-7" />
-                                  </svg>
-                                </span>
-                              </button>
-
-                              {/* Students Table — shown only when expanded */}
-                              {expandedProgrammes[programme] && (
-                                <div className="border-t">
-                                  <table className="w-full text-left">
-                                    <thead className="bg-gray-50 border-b">
-                                      <tr>
-                                        <th className="p-3 text-xs font-bold text-gray-500 uppercase">Roll No</th>
-                                        <th className="p-3 text-xs font-bold text-gray-500 uppercase">Student Name</th>
-                                        <th className="p-3 text-xs font-bold text-gray-500 uppercase">Course</th>
-                                        <th className="p-3 text-xs font-bold text-gray-500 uppercase">Semester</th>
-                                        <th className="p-3 text-xs font-bold text-gray-500 uppercase">Cert No</th>
-                                        <th className="p-3 text-xs font-bold text-gray-500 uppercase text-right">Action</th>
-                                      </tr>
-                                    </thead>
-                                    <tbody className="divide-y">
-                                      {certs.map((cert) => (
-                                        <tr key={cert._id} className="hover:bg-blue-50 transition-colors">
-                                          <td className="p-3 font-mono font-bold text-sm text-gray-800">{cert.rollNo}</td>
-                                          <td className="p-3 font-semibold text-gray-800 text-sm">{cert.candidateName}</td>
-                                          <td className="p-3 text-gray-500 text-xs">{cert.courseName}</td>
-                                          <td className="p-3 text-gray-500 text-xs">{cert.semester}</td>
-                                          <td className="p-3 font-mono text-xs text-blue-600 font-bold">{cert.certificateNo}</td>
-                                          <td className="p-3 text-right">
-                                            <button
-                                              onClick={() => setSelectedDiploma(cert)}
-                                              className="text-blue-500 hover:text-blue-700 p-1.5 hover:bg-blue-100 rounded-lg transition-all"
-                                              title="Preview Certificate"
-                                            >
-                                              <EyeIcon className="w-4 h-4" />
-                                            </button>
-                                          </td>
-                                        </tr>
-                                      ))}
-                                    </tbody>
-                                  </table>
-                                </div>
-                              )}
-                            </div>
-                          ));
-                        })()}
-                      </div>
-                    )}
+                              </td>
+                            </tr>
+                          ))}
+                          {diplomaBatches.length === 0 && (
+                            <tr>
+                              <td colSpan="4" className="p-12 text-center text-slate-400">No Diploma Certificates generated yet.</td>
+                            </tr>
+                          )}
+                        </tbody>
+                      </table>
+                    </div>
                   </div>
                 )}
 
 
                 {activeDiplomaTab === 'signature_settings' && (
-                  <div className="bg-white p-8 rounded-2xl shadow-sm border max-w-2xl">
-                    <h2 className="text-2xl font-bold text-gray-800 mb-2">Authorized Signature</h2>
-                    <p className="text-gray-500 mb-8">Manage the signature rendered on all diploma certificates.</p>
+                  <div className="bg-white p-5 md:p-6 rounded-xl border border-slate-200">
+                    <h2 className="text-xl font-semibold tracking-tight text-slate-900 mb-1">Diploma Signature</h2>
+                    <p className="text-xs text-slate-500 mb-5">Manage the signature rendered on all diploma certificates.</p>
 
                     {/* Current Signature Display */}
-                    <div className="mb-8 p-6 bg-gray-50 border rounded-2xl">
-                      <h3 className="text-sm font-bold text-gray-700 uppercase tracking-wider mb-4">Active Signature</h3>
+                    <div className="mb-6 p-5 bg-white border border-slate-200 rounded-xl shadow-sm">
+                      <h3 className="text-xs font-semibold text-slate-700 mb-3">Active Signature</h3>
                       {activeSignature ? (
-                        <div className="space-y-4">
-                          <div className="border bg-white p-4 rounded-xl flex items-center justify-center h-32 w-64 shadow-inner">
-                            <img 
-                              src={`${API_URL}/api/${activeSignature.filePath}`} 
-                              alt="Active Signature" 
-                              className="max-h-full max-w-full object-contain" 
+                        <div className="flex flex-col gap-3 bg-slate-50 border border-slate-200 p-3 rounded-lg md:max-w-lg">
+                          <div className="h-24 w-full flex items-center justify-center bg-white border border-slate-200 rounded p-2 shadow-sm">
+                            <img
+                              src={`${API_URL}/api/${activeSignature.filePath}`}
+                              alt="Active Signature"
+                              className="max-h-full max-w-full object-contain mix-blend-multiply"
                             />
                           </div>
-                          <div>
-                            <p className="text-sm font-bold text-gray-800">Designation: <span className="text-gray-600 font-normal">{activeSignature.signatoryLabel}</span></p>
-                            <p className="text-xs text-gray-400">Uploaded at: {new Date(activeSignature.uploadedAt).toLocaleString()}</p>
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="text-slate-600 border border-slate-200 px-3 py-1.5 rounded-lg text-xs font-semibold">{activeSignature.signatoryLabel}</span>
+                            <div className="flex items-center gap-2">
+                              <p className="text-[10px] text-slate-400 font-medium">Uploaded: {new Date(activeSignature.uploadedAt).toLocaleDateString()}</p>
+                              <button
+                                type="button"
+                                onClick={() => handleDeactivateSignature(activeSignature._id)}
+                                className="bg-red-50 text-red-600 border border-red-100 px-3 py-1.5 rounded-lg text-xs font-semibold hover:bg-red-100 hover:text-red-700 transition-all active:scale-[0.98] shrink-0"
+                              >
+                                Deactivate
+                              </button>
+                            </div>
                           </div>
-                          <button 
-                            type="button" 
-                            onClick={() => handleDeactivateSignature(activeSignature._id)}
-                            className="bg-red-50 text-red-600 px-4 py-2 rounded-lg text-sm font-bold hover:bg-red-100 transition-colors"
-                          >
-                            Deactivate Signature
-                          </button>
                         </div>
                       ) : (
-                        <div className="text-center py-6 text-gray-400 text-sm">
+                        <div className="text-center py-5 text-slate-400 text-xs font-medium bg-slate-50 rounded-lg border border-dashed border-slate-200">
                           No active signature uploaded. Certs will display empty space.
                         </div>
                       )}
                     </div>
 
                     {/* Signature Upload Form */}
-                    <form onSubmit={handleSignatureUploadSubmit} className="space-y-6">
+                    <form onSubmit={handleSignatureUploadSubmit} className="space-y-4">
                       <div>
-                        <label className="block text-sm font-semibold text-gray-700 mb-2">Upload Signature</label>
-                        <div className="border-2 border-dashed border-gray-200 rounded-xl p-8 text-center hover:border-blue-400 transition-all cursor-pointer relative">
+                        <label className="block text-xs font-semibold text-slate-700 mb-1.5">Upload Signature</label>
+                        <div className="bg-white border-2 border-dashed border-slate-300 rounded-lg p-6 text-center hover:border-slate-500 transition-all cursor-pointer relative">
                           <input 
                             type="file" 
                             onChange={async (e) => {
@@ -1893,35 +2003,35 @@ const AdminDashboard = () => {
                               <img
                                 src={URL.createObjectURL(signatureFile)}
                                 alt="Signature preview"
-                                className="max-h-24 mx-auto mb-3 object-contain bg-gray-100 rounded-lg p-2 mix-blend-multiply"
+                                className="max-h-20 mx-auto mb-2 object-contain mix-blend-multiply"
                               />
-                              <p className="text-sm text-blue-600 font-bold">{signatureFile.name}</p>
+                              <p className="text-xs text-slate-900 font-semibold">{signatureFile.name}</p>
                               <span className="inline-block mt-1 text-[10px] text-green-700 bg-green-50 px-2 py-0.5 rounded font-medium">
                                 Transparent PNG ready
                               </span>
                             </>
                           ) : (
                             <>
-                              <CloudArrowUpIcon className="w-12 h-12 text-gray-300 mx-auto mb-4" />
-                              <p className="text-sm text-gray-600">Click or drag to select a signature file</p>
-                              <p className="text-xs text-gray-400 mt-2">Background is automatically removed and converted to transparent PNG.</p>
+                              <CloudArrowUpIcon className="w-8 h-8 text-slate-300 mx-auto mb-2" />
+                              <p className="text-xs font-medium text-slate-600">Click or drag to upload signature</p>
+                              <p className="text-[10px] text-slate-500 mt-1">Background is automatically removed and converted to transparent PNG</p>
                             </>
                           )}
                         </div>
                       </div>
 
                       <div>
-                        <label className="block text-sm font-semibold text-gray-700 mb-2">Signatory Designation / Label</label>
+                        <label className="block text-xs font-semibold text-slate-700 mb-1.5">Signatory Designation / Label</label>
                         <input 
                           type="text" 
                           value={signatoryLabel}
                           onChange={(e) => setSignatoryLabel(e.target.value)}
                           placeholder="e.g. O.S.D. (Examination)"
-                          className="w-full border p-3 rounded-xl bg-gray-50 outline-none focus:bg-white focus:ring-2 focus:ring-blue-500 transition-all"
+                          className="w-full border border-slate-300 bg-white p-2.5 text-sm rounded-lg text-slate-900 outline-none focus:ring-1 focus:ring-[#002147] focus:border-[#002147] transition-colors"
                         />
                       </div>
 
-                      <button type="submit" className="w-full bg-blue-600 text-white py-3.5 rounded-xl font-bold hover:bg-blue-700 transition-all shadow-md">
+                      <button type="submit" className="w-full bg-[#002147] text-white py-2.5 rounded-lg font-semibold text-sm hover:bg-[#12427a] active:scale-[0.99] transition-all shadow-sm">
                         {activeSignature ? "Replace Active Signature" : "Upload Active Signature"}
                       </button>
                     </form>
@@ -1935,38 +2045,47 @@ const AdminDashboard = () => {
 
       {/* Modals */}
       {currentBatch && (
-        <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4 z-[60]">
-          <div className="bg-white p-8 rounded-3xl w-full max-w-md shadow-2xl animate-in fade-in zoom-in duration-200">
-            <h3 className="text-2xl font-bold mb-2 text-gray-800">Assign Teacher</h3>
-            <p className="text-gray-500 mb-6">Select a teacher to process this batch of results.</p>
+        <div className="fixed inset-0 bg-slate-900/50 flex items-center justify-center p-4 z-[60]">
+          <div className="bg-white p-6 rounded-xl w-full max-w-md shadow-2xl animate-in fade-in zoom-in duration-200">
+            <h3 className="text-xl font-semibold mb-2 text-slate-800">Assign Teacher</h3>
+            <p className="text-slate-500 mb-6">Select a teacher to process this batch of results.</p>
             <select 
               value={selectedTeacher} 
               onChange={(e) => setSelectedTeacher(e.target.value)} 
-              className="w-full border p-4 rounded-xl mb-6 outline-none ring-1 ring-gray-200 focus:ring-2 focus:ring-blue-500 bg-gray-50"
+              className="w-full border border-slate-300 bg-white p-2.5 text-sm rounded-lg text-slate-900 outline-none focus:ring-1 focus:ring-[#002147] focus:border-[#002147] transition-colors mb-6"
             >
               <option value="">Choose a teacher...</option>
               {teachers.map(t => <option key={t._id} value={t._id}>{t.name} ({t.email})</option>)}
             </select>
             <div className="flex gap-3">
-              <button onClick={handleAssign} className="flex-1 bg-blue-600 text-white py-3.5 rounded-xl font-bold hover:bg-blue-700 shadow-lg shadow-blue-100">Confirm Assignment</button>
-              <button onClick={() => setCurrentBatch(null)} className="flex-1 bg-gray-100 text-gray-600 py-3.5 rounded-xl font-bold hover:bg-gray-200">Cancel</button>
+              <button onClick={handleAssign} className="flex-1 bg-[#002147] text-white py-2.5 rounded-lg text-sm font-semibold hover:bg-[#12427a] shadow-sm">Confirm Assignment</button>
+              <button onClick={() => setCurrentBatch(null)} className="flex-1 bg-slate-100 text-slate-600 py-2.5 rounded-lg text-sm font-semibold hover:bg-slate-200">Cancel</button>
             </div>
           </div>
         </div>
       )}
 
       {previewData && (
-        <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4 z-[60]">
-          <div className="bg-white p-8 rounded-3xl w-full max-w-[95vw] max-h-[90vh] overflow-hidden flex flex-col shadow-2xl animate-in fade-in zoom-in duration-200">
-            <div className="p-6 border-b flex justify-between items-center bg-gray-50">
+        <div className="fixed inset-0 bg-slate-900/50 flex items-center justify-center p-4 z-[60]">
+          <div className="bg-white rounded-xl w-full max-w-[95vw] max-h-[90vh] overflow-hidden flex flex-col shadow-2xl animate-in fade-in zoom-in duration-200">
+            <div className="px-6 py-4 border-b border-slate-200 flex flex-wrap justify-between items-center gap-3">
               <div>
-                <h3 className="text-2xl font-bold text-gray-800">Batch Preview & Edit</h3>
-                <p className="text-gray-500 text-sm">{previewData.batchId}</p>
+                <h3 className="text-xl font-semibold text-slate-800">Batch Preview & Edit</h3>
+                <p className="text-slate-500 text-sm">{previewData.batchId}</p>
               </div>
-              <div className="flex gap-3">
-                <button 
-                  onClick={handleExportCSV} 
-                  className="bg-gray-100 text-gray-700 px-6 py-2 rounded-xl font-bold hover:bg-gray-200 transition-all flex items-center gap-2"
+              <div className="flex flex-wrap gap-3">
+                <button
+                  onClick={handleDeleteSelected}
+                  disabled={selectedResultIds.length === 0 || isDeletingSelected}
+                  title={selectedResultIds.length === 0 ? 'Tick the students you want to delete' : 'Delete selected records'}
+                  className="bg-white text-red-700 border border-red-200 px-4 py-2 rounded-lg text-sm font-semibold hover:bg-red-50 transition-all flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
+                >
+                  <TrashIcon className="w-5 h-5" />
+                  {isDeletingSelected ? 'Deleting...' : `Delete Selected (${selectedResultIds.length})`}
+                </button>
+                <button
+                  onClick={handleExportCSV}
+                  className="bg-slate-100 text-slate-700 px-4 py-2 rounded-lg text-sm font-semibold hover:bg-slate-200 transition-all flex items-center gap-2"
                 >
                   <CloudArrowUpIcon className="w-5 h-5" />
                   Export CSV
@@ -1974,67 +2093,89 @@ const AdminDashboard = () => {
                 {activeTab !== 'approved' && activeTab !== 'pending' && (
                   <button 
                     onClick={handleSavePreviewEdits} 
-                    className="bg-blue-600 text-white px-6 py-2 rounded-xl font-bold hover:bg-blue-700 shadow-lg shadow-blue-100 transition-all"
+                    className="bg-[#002147] text-white px-4 py-2 rounded-lg text-sm font-semibold hover:bg-[#12427a] shadow-sm transition-all"
                   >
                     Save Changes
                   </button>
                 )}
                 <button 
                   onClick={() => setPreviewData(null)} 
-                  className="p-2 rounded-full hover:bg-gray-100 transition-colors"
+                  className="p-2 rounded-full hover:bg-slate-100 transition-colors"
                 >
-                  <XMarkIcon className="w-6 h-6 text-gray-400" />
+                  <XMarkIcon className="w-6 h-6 text-slate-400" />
                 </button>
               </div>
             </div>
             <div className="flex-1 overflow-auto p-6">
               <div className="inline-block min-w-full align-middle border rounded-xl overflow-hidden shadow-sm">
-                <table className="min-w-full text-[10px] border-separate border-spacing-0">
-                  <thead className="bg-gray-50 sticky top-0 z-20 shadow-sm">
+                <table className="min-w-full text-xs text-left border-separate border-spacing-0">
+                  <thead className="bg-slate-50 sticky top-0 z-20 shadow-sm">
                     <tr>
-                      <th className="p-2 border-b border-r bg-gray-50 sticky left-0 z-30 font-bold text-gray-500 uppercase whitespace-nowrap">Roll No</th>
-                      <th className="p-2 border-b border-r font-bold text-gray-500 uppercase whitespace-nowrap">Photo</th>
-                      <th className="p-2 border-b border-r font-bold text-gray-500 uppercase whitespace-nowrap">S.No</th>
-                      <th className="p-2 border-b border-r font-bold text-gray-500 uppercase whitespace-nowrap">Enrolment</th>
-                      <th className="p-2 border-b border-r font-bold text-gray-500 uppercase whitespace-nowrap">DOB</th>
-                      <th className="p-2 border-b border-r font-bold text-gray-500 uppercase whitespace-nowrap">Student (Eng)</th>
-                      <th className="p-2 border-b border-r font-bold text-gray-500 uppercase whitespace-nowrap">Student (Hin)</th>
-                      <th className="p-2 border-b border-r font-bold text-gray-500 uppercase whitespace-nowrap">Father (Eng)</th>
-                      <th className="p-2 border-b border-r font-bold text-gray-500 uppercase whitespace-nowrap">Father (Hin)</th>
-                      <th className="p-2 border-b border-r font-bold text-gray-500 uppercase whitespace-nowrap">Paper (Eng)</th>
-                      <th className="p-2 border-b border-r font-bold text-gray-500 uppercase whitespace-nowrap">Paper (Hin)</th>
-                      <th className="p-2 border-b border-r font-bold text-gray-500 uppercase whitespace-nowrap">Course (Eng)</th>
-                      <th className="p-2 border-b border-r font-bold text-gray-500 uppercase whitespace-nowrap">Course (Hin)</th>
-                      <th className="p-2 border-b border-r font-bold text-gray-500 uppercase whitespace-nowrap">Year (Eng)</th>
-                      <th className="p-2 border-b border-r font-bold text-gray-500 uppercase whitespace-nowrap">Year (Hin)</th>
-                      <th className="p-2 border-b border-r font-bold text-gray-500 uppercase whitespace-nowrap">Duration (Eng)</th>
-                      <th className="p-2 border-b border-r font-bold text-gray-500 uppercase whitespace-nowrap">Duration (Hin)</th>
-                      <th className="p-2 border-b border-r font-bold text-gray-500 uppercase whitespace-nowrap">Mode (Eng)</th>
-                      <th className="p-2 border-b border-r font-bold text-gray-500 uppercase whitespace-nowrap">Mode (Hin)</th>
-                      <th className="p-2 border-b border-r font-bold text-gray-500 uppercase whitespace-nowrap">IA Sub Code</th>
-                      <th className="p-2 border-b border-r font-bold text-gray-500 uppercase whitespace-nowrap">ME Sub Code</th>
-                      <th className="p-2 border-b border-r font-bold text-gray-500 uppercase text-center whitespace-nowrap">IA Max</th>
-                      <th className="p-2 border-b border-r font-bold text-gray-500 uppercase text-center whitespace-nowrap">ME Max</th>
-                      <th className="p-2 border-b border-r font-bold text-gray-500 uppercase text-center whitespace-nowrap">Max Marks</th>
-                      <th className="p-2 border-b border-r font-bold text-blue-600 uppercase text-center whitespace-nowrap w-16">IA Marks</th>
-                      <th className="p-2 border-b border-r font-bold text-blue-600 uppercase text-center whitespace-nowrap w-16">ME Marks</th>
-                      <th className="p-2 border-b border-r font-bold text-blue-600 uppercase text-center whitespace-nowrap">Total</th>
-                      <th className="p-2 border-b border-r font-bold text-blue-600 uppercase text-left whitespace-nowrap min-w-[120px]">Remark (Eng)</th>
-                      <th className="p-2 border-b border-r font-bold text-blue-600 uppercase text-left whitespace-nowrap min-w-[120px]">Remark (Hin)</th>
-                      <th className="p-2 border-b border-r font-bold text-gray-500 uppercase whitespace-nowrap">Res Date (Eng)</th>
-                      <th className="p-2 border-b border-r font-bold text-gray-500 uppercase whitespace-nowrap">Res Date (Hin)</th>
-                      <th className="p-2 border-b border-r font-bold text-gray-500 uppercase whitespace-nowrap">Sub Code</th>
-                      <th className="p-2 border-b border-r font-bold text-gray-500 uppercase whitespace-nowrap">Academic Yr</th>
-                      <th className="p-2 border-b border-r font-bold text-gray-500 uppercase whitespace-nowrap">Part</th>
-                      <th className="p-2 border-b border-r font-bold text-gray-500 uppercase whitespace-nowrap">Semester</th>
-                      <th className="p-2 border-b font-bold text-gray-500 uppercase whitespace-nowrap">Exam Flag</th>
+                      <th className="px-3 py-2 border-b border-r bg-slate-50 sticky left-0 z-30 font-semibold text-slate-500 whitespace-nowrap">
+                        <label className="flex items-center gap-2 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            aria-label="Select all students"
+                            className="w-4 h-4 cursor-pointer accent-[#002147]"
+                            checked={previewData.results.length > 0 && previewData.results.every(r => selectedResultIds.includes(r._id))}
+                            onChange={(e) => setSelectedResultIds(e.target.checked ? previewData.results.map(r => r._id) : [])}
+                          />
+                          Roll No
+                        </label>
+                      </th>
+                      <th className="px-3 py-2 border-b border-r font-semibold text-slate-500 whitespace-nowrap">Photo</th>
+                      <th className="px-3 py-2 border-b border-r font-semibold text-slate-500 whitespace-nowrap">S.No</th>
+                      <th className="px-3 py-2 border-b border-r font-semibold text-slate-500 whitespace-nowrap">Enrolment</th>
+                      <th className="px-3 py-2 border-b border-r font-semibold text-slate-500 whitespace-nowrap">DOB</th>
+                      <th className="px-3 py-2 border-b border-r font-semibold text-slate-500 whitespace-nowrap">Student (Eng)</th>
+                      <th className="px-3 py-2 border-b border-r font-semibold text-slate-500 whitespace-nowrap">Student (Hin)</th>
+                      <th className="px-3 py-2 border-b border-r font-semibold text-slate-500 whitespace-nowrap">Father (Eng)</th>
+                      <th className="px-3 py-2 border-b border-r font-semibold text-slate-500 whitespace-nowrap">Father (Hin)</th>
+                      <th className="px-3 py-2 border-b border-r font-semibold text-slate-500 whitespace-nowrap">Paper (Eng)</th>
+                      <th className="px-3 py-2 border-b border-r font-semibold text-slate-500 whitespace-nowrap">Paper (Hin)</th>
+                      <th className="px-3 py-2 border-b border-r font-semibold text-slate-500 whitespace-nowrap">Course (Eng)</th>
+                      <th className="px-3 py-2 border-b border-r font-semibold text-slate-500 whitespace-nowrap">Course (Hin)</th>
+                      <th className="px-3 py-2 border-b border-r font-semibold text-slate-500 whitespace-nowrap">Year (Eng)</th>
+                      <th className="px-3 py-2 border-b border-r font-semibold text-slate-500 whitespace-nowrap">Year (Hin)</th>
+                      <th className="px-3 py-2 border-b border-r font-semibold text-slate-500 whitespace-nowrap">Duration (Eng)</th>
+                      <th className="px-3 py-2 border-b border-r font-semibold text-slate-500 whitespace-nowrap">Duration (Hin)</th>
+                      <th className="px-3 py-2 border-b border-r font-semibold text-slate-500 whitespace-nowrap">Mode (Eng)</th>
+                      <th className="px-3 py-2 border-b border-r font-semibold text-slate-500 whitespace-nowrap">Mode (Hin)</th>
+                      <th className="px-3 py-2 border-b border-r font-semibold text-slate-500 whitespace-nowrap">IA Sub Code</th>
+                      <th className="px-3 py-2 border-b border-r font-semibold text-slate-500 whitespace-nowrap">ME Sub Code</th>
+                      <th className="px-3 py-2 border-b border-r font-semibold text-slate-500 text-center whitespace-nowrap">IA Max</th>
+                      <th className="px-3 py-2 border-b border-r font-semibold text-slate-500 text-center whitespace-nowrap">ME Max</th>
+                      <th className="px-3 py-2 border-b border-r font-semibold text-slate-500 text-center whitespace-nowrap">Max Marks</th>
+                      <th className="px-3 py-2 border-b border-r font-semibold text-[#002147] text-center whitespace-nowrap w-16">IA Marks</th>
+                      <th className="px-3 py-2 border-b border-r font-semibold text-[#002147] text-center whitespace-nowrap w-16">ME Marks</th>
+                      <th className="px-3 py-2 border-b border-r font-semibold text-[#002147] text-center whitespace-nowrap">Total</th>
+                      <th className="px-3 py-2 border-b border-r font-semibold text-[#002147] text-left whitespace-nowrap min-w-[120px]">Remark (Eng)</th>
+                      <th className="px-3 py-2 border-b border-r font-semibold text-[#002147] text-left whitespace-nowrap min-w-[120px]">Remark (Hin)</th>
+                      <th className="px-3 py-2 border-b border-r font-semibold text-slate-500 whitespace-nowrap">Res Date (Eng)</th>
+                      <th className="px-3 py-2 border-b border-r font-semibold text-slate-500 whitespace-nowrap">Res Date (Hin)</th>
+                      <th className="px-3 py-2 border-b border-r font-semibold text-slate-500 whitespace-nowrap">Sub Code</th>
+                      <th className="px-3 py-2 border-b border-r font-semibold text-slate-500 whitespace-nowrap">Academic Yr</th>
+                      <th className="px-3 py-2 border-b border-r font-semibold text-slate-500 whitespace-nowrap">Part</th>
+                      <th className="px-3 py-2 border-b border-r font-semibold text-slate-500 whitespace-nowrap">Semester</th>
+                      <th className="px-3 py-2 border-b font-semibold text-slate-500 whitespace-nowrap">Exam Flag</th>
                     </tr>
                   </thead>
-                  <tbody className="bg-white divide-y divide-gray-200">
+                  <tbody className="bg-white divide-y divide-slate-200">
                     {previewData.results.map(r => (
-                      <tr key={r._id} className="hover:bg-gray-50 transition-colors">
-                        <td className="p-2 border-r bg-white sticky left-0 z-10 font-mono font-bold text-blue-600 whitespace-nowrap shadow-[2px_0_5px_rgba(0,0,0,0.05)]">{r.rollNo}</td>
-                        <td className="p-2 border-r text-center whitespace-nowrap">
+                      <tr key={r._id} className="hover:bg-slate-50 transition-colors">
+                        <td className="px-3 py-2 border-r bg-white sticky left-0 z-10 font-mono font-semibold text-[#002147] whitespace-nowrap shadow-[2px_0_5px_rgba(0,0,0,0.05)]">
+                          <label className="flex items-center gap-2 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              aria-label={`Select roll number ${r.rollNo}`}
+                              className="w-4 h-4 cursor-pointer accent-[#002147]"
+                              checked={selectedResultIds.includes(r._id)}
+                              onChange={() => toggleResultSelection(r._id)}
+                            />
+                            {r.rollNo}
+                          </label>
+                        </td>
+                        <td className="px-3 py-2 border-r text-center whitespace-nowrap">
                           <div className="flex flex-col items-center gap-1">
                             {r.student?.profileImageId ? (
                               <img 
@@ -2047,10 +2188,10 @@ const AdminDashboard = () => {
                                 className="w-8 h-8 rounded-full object-cover border"
                               />
                             ) : (
-                              <span className="text-[8px] text-gray-400">No Photo</span>
+                              <span className="text-[8px] text-slate-400">No Photo</span>
                             )}
                             {r.status !== 'approved' && (
-                              <label className={`cursor-pointer px-2 py-0.5 rounded text-[8px] transition-colors border ${r.student?.profileImageId ? 'bg-white text-gray-600 border-gray-300 hover:bg-gray-50' : 'bg-blue-50 text-blue-600 border-blue-100 hover:bg-blue-100'}`}>
+                              <label className={`cursor-pointer px-2 py-0.5 rounded text-[8px] transition-colors border ${r.student?.profileImageId ? 'bg-white text-slate-600 border-slate-300 hover:bg-slate-50' : 'bg-[#f0f4f8] text-[#002147] border-[#dbe3ed] hover:bg-[#dbe3ed]'}`}>
                                 {r.student?.profileImageId ? 'Change' : 'Upload'}
                                 <input 
                                   type="file" 
@@ -2066,72 +2207,72 @@ const AdminDashboard = () => {
                             )}
                           </div>
                         </td>
-                        <td className="p-2 border-r text-gray-400 text-center">{r.sNo}</td>
-                        <td className="p-2 border-r text-gray-500 whitespace-nowrap">{r.enrolmentNo}</td>
-                        <td className="p-2 border-r text-gray-500 whitespace-nowrap">{r.dateOfBirth}</td>
-                        <td className="p-2 border-r font-medium text-gray-800 whitespace-nowrap">{r.candidateNameEnglish}</td>
-                        <td className="p-2 border-r text-gray-600 whitespace-nowrap">{r.candidateNameHindi}</td>
-                        <td className="p-2 border-r text-gray-600 whitespace-nowrap">{r.fatherNameEnglish}</td>
-                        <td className="p-2 border-r text-gray-600 whitespace-nowrap">{r.fatherNameHindi}</td>
-                        <td className="p-2 border-r text-gray-500 whitespace-nowrap">{r.paperNameEnglish || '—'}</td>
-                        <td className="p-2 border-r text-gray-500 whitespace-nowrap">{r.paperNameHindi || '—'}</td>
-                        <td className="p-2 border-r text-gray-500 whitespace-nowrap">{r.courseNameEnglish}</td>
-                        <td className="p-2 border-r text-gray-500 whitespace-nowrap">{r.courseNameHindi}</td>
-                        <td className="p-2 border-r text-gray-500 whitespace-nowrap">{r.courseYearEnglish}</td>
-                        <td className="p-2 border-r text-gray-500 whitespace-nowrap">{r.courseYearHindi}</td>
-                        <td className="p-2 border-r text-gray-500 whitespace-nowrap">{r.durationEnglish}</td>
-                        <td className="p-2 border-r text-gray-500 whitespace-nowrap">{r.durationHindi}</td>
-                        <td className="p-2 border-r text-gray-500 whitespace-nowrap">{r.modeEnglish}</td>
-                        <td className="p-2 border-r text-gray-500 whitespace-nowrap">{r.modeHindi}</td>
-                        <td className="p-2 border-r text-gray-500 whitespace-nowrap">{r.iaSubCode}</td>
-                        <td className="p-2 border-r text-gray-500 whitespace-nowrap">{r.meSubCode}</td>
-                        <td className="p-2 border-r text-center text-gray-500">{r.iaMaxMarks}</td>
-                        <td className="p-2 border-r text-center text-gray-500">{r.meMaxMarks}</td>
-                        <td className="p-2 border-r text-center text-gray-500 font-bold">{r.maxMarks}</td>
-                        <td className="p-1 border-r bg-blue-50/20">
+                        <td className="px-3 py-2 border-r text-slate-400 text-center">{r.sNo}</td>
+                        <td className="px-3 py-2 border-r text-slate-500 whitespace-nowrap">{r.enrolmentNo}</td>
+                        <td className="px-3 py-2 border-r text-slate-500 whitespace-nowrap">{r.dateOfBirth}</td>
+                        <td className="px-3 py-2 border-r font-medium text-slate-800 whitespace-nowrap">{r.candidateNameEnglish}</td>
+                        <td className="px-3 py-2 border-r text-slate-600 whitespace-nowrap">{r.candidateNameHindi}</td>
+                        <td className="px-3 py-2 border-r text-slate-600 whitespace-nowrap">{r.fatherNameEnglish}</td>
+                        <td className="px-3 py-2 border-r text-slate-600 whitespace-nowrap">{r.fatherNameHindi}</td>
+                        <td className="px-3 py-2 border-r text-slate-500 whitespace-nowrap">{r.paperNameEnglish || '—'}</td>
+                        <td className="px-3 py-2 border-r text-slate-500 whitespace-nowrap">{r.paperNameHindi || '—'}</td>
+                        <td className="px-3 py-2 border-r text-slate-500 whitespace-nowrap">{r.courseNameEnglish}</td>
+                        <td className="px-3 py-2 border-r text-slate-500 whitespace-nowrap">{r.courseNameHindi}</td>
+                        <td className="px-3 py-2 border-r text-slate-500 whitespace-nowrap">{r.courseYearEnglish}</td>
+                        <td className="px-3 py-2 border-r text-slate-500 whitespace-nowrap">{r.courseYearHindi}</td>
+                        <td className="px-3 py-2 border-r text-slate-500 whitespace-nowrap">{r.durationEnglish}</td>
+                        <td className="px-3 py-2 border-r text-slate-500 whitespace-nowrap">{r.durationHindi}</td>
+                        <td className="px-3 py-2 border-r text-slate-500 whitespace-nowrap">{r.modeEnglish}</td>
+                        <td className="px-3 py-2 border-r text-slate-500 whitespace-nowrap">{r.modeHindi}</td>
+                        <td className="px-3 py-2 border-r text-slate-500 whitespace-nowrap">{r.iaSubCode}</td>
+                        <td className="px-3 py-2 border-r text-slate-500 whitespace-nowrap">{r.meSubCode}</td>
+                        <td className="px-3 py-2 border-r text-center text-slate-500">{r.iaMaxMarks}</td>
+                        <td className="px-3 py-2 border-r text-center text-slate-500">{r.meMaxMarks}</td>
+                        <td className="px-3 py-2 border-r text-center text-slate-500 font-semibold">{r.maxMarks}</td>
+                        <td className="p-1 border-r bg-[#f0f4f8]/20">
                           <input 
                             type="text" 
                             value={r.iaMarks ?? ''} 
                             onChange={(e) => handlePreviewMarkChange(r._id, 'iaMarks', e.target.value)}
                             disabled={r.iaMarks !== null && r.iaMarks !== undefined && r.iaMarks !== ''}
-                            className={`w-full text-center border-gray-200 border rounded-lg p-1.5 focus:ring-1 focus:ring-blue-500 outline-none transition-all font-mono ${r.iaMarks !== null && r.iaMarks !== undefined && r.iaMarks !== '' ? 'bg-gray-100 cursor-not-allowed text-gray-500' : 'bg-white'}`}
+                            className={`w-full text-center border-slate-200 border rounded-lg p-1.5 focus:ring-1 focus:ring-[#12427a] outline-none transition-all font-mono ${r.iaMarks !== null && r.iaMarks !== undefined && r.iaMarks !== '' ? 'bg-slate-100 cursor-not-allowed text-slate-500' : 'bg-white'}`}
                           />
                         </td>
-                        <td className="p-1 border-r bg-blue-50/20">
+                        <td className="p-1 border-r bg-[#f0f4f8]/20">
                           <input 
                             type="text" 
                             value={r.meMarks ?? ''} 
                             onChange={(e) => handlePreviewMarkChange(r._id, 'meMarks', e.target.value)}
                             disabled={r.meMarks !== null && r.meMarks !== undefined && r.meMarks !== ''}
-                            className={`w-full text-center border-gray-200 border rounded-lg p-1.5 focus:ring-1 focus:ring-blue-500 outline-none transition-all font-mono ${r.meMarks !== null && r.meMarks !== undefined && r.meMarks !== '' ? 'bg-gray-100 cursor-not-allowed text-gray-500' : 'bg-white'}`}
+                            className={`w-full text-center border-slate-200 border rounded-lg p-1.5 focus:ring-1 focus:ring-[#12427a] outline-none transition-all font-mono ${r.meMarks !== null && r.meMarks !== undefined && r.meMarks !== '' ? 'bg-slate-100 cursor-not-allowed text-slate-500' : 'bg-white'}`}
                           />
                         </td>
-                        <td className="p-2 border-r text-center font-bold text-blue-600 bg-blue-50/50">{r.marksTotal}</td>
-                        <td className="p-1 border-r bg-blue-50/20">
+                        <td className="px-3 py-2 border-r text-center font-semibold text-[#002147] bg-[#f0f4f8]/50">{r.marksTotal}</td>
+                        <td className="p-1 border-r bg-[#f0f4f8]/20">
                           <input 
                             type="text" 
                             value={r.resultRemarkEnglish || ''} 
                             onChange={(e) => handlePreviewRemarkChange(r._id, 'resultRemarkEnglish', e.target.value)}
                             disabled={true}
-                            className={`w-full border-gray-200 border rounded-lg p-1.5 outline-none transition-all bg-gray-100 text-gray-500 cursor-not-allowed`}
+                            className={`w-full border-slate-200 border rounded-lg p-1.5 outline-none transition-all bg-slate-100 text-slate-500 cursor-not-allowed`}
                           />
                         </td>
-                        <td className="p-1 border-r bg-blue-50/20">
+                        <td className="p-1 border-r bg-[#f0f4f8]/20">
                           <input 
                             type="text" 
                             value={r.resultRemarkHindi || ''} 
                             onChange={(e) => handlePreviewRemarkChange(r._id, 'resultRemarkHindi', e.target.value)}
                             disabled={true}
-                            className={`w-full border-gray-200 border rounded-lg p-1.5 outline-none transition-all bg-gray-100 text-gray-500 cursor-not-allowed`}
+                            className={`w-full border-slate-200 border rounded-lg p-1.5 outline-none transition-all bg-slate-100 text-slate-500 cursor-not-allowed`}
                           />
                         </td>
-                        <td className="p-2 border-r text-gray-500 whitespace-nowrap">{formatDisplayResultDate(r.dateOfResultEnglish)}</td>
-                        <td className="p-2 border-r text-gray-500 whitespace-nowrap">{r.dateOfResultHindi}</td>
-                        <td className="p-2 border-r text-gray-500 whitespace-nowrap">{r.subjectCode}</td>
-                        <td className="p-2 border-r text-gray-500 whitespace-nowrap">{r.academicYear}</td>
-                        <td className="p-2 border-r text-gray-500 whitespace-nowrap">{r.part}</td>
-                        <td className="p-2 border-r text-gray-500 whitespace-nowrap">{r.semester}</td>
-                        <td className="p-2 text-gray-500 whitespace-nowrap">{r.examFlag}</td>
+                        <td className="px-3 py-2 border-r text-slate-500 whitespace-nowrap">{formatDisplayResultDate(r.dateOfResultEnglish)}</td>
+                        <td className="px-3 py-2 border-r text-slate-500 whitespace-nowrap">{r.dateOfResultHindi}</td>
+                        <td className="px-3 py-2 border-r text-slate-500 whitespace-nowrap">{r.subjectCode}</td>
+                        <td className="px-3 py-2 border-r text-slate-500 whitespace-nowrap">{r.academicYear}</td>
+                        <td className="px-3 py-2 border-r text-slate-500 whitespace-nowrap">{r.part}</td>
+                        <td className="px-3 py-2 border-r text-slate-500 whitespace-nowrap">{r.semester}</td>
+                        <td className="px-3 py-2 text-slate-500 whitespace-nowrap">{r.examFlag}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -2143,97 +2284,147 @@ const AdminDashboard = () => {
       )}
 
       {isPasswordModalOpen && (
-        <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4 z-[60]">
-          <div className="bg-white p-8 rounded-3xl w-full max-w-md shadow-2xl">
-            <h3 className="text-2xl font-bold mb-2 text-gray-800">Reset Password</h3>
-            <p className="text-gray-500 mb-6">Enter a new password for <b>{editingTeacher?.name}</b></p>
+        <div className="fixed inset-0 bg-slate-900/50 flex items-center justify-center p-4 z-[60]">
+          <div className="bg-white p-6 rounded-xl w-full max-w-md shadow-2xl">
+            <h3 className="text-xl font-semibold mb-2 text-slate-800">Reset Password</h3>
+            <p className="text-slate-500 mb-6">Enter a new password for <b>{editingTeacher?.name}</b></p>
             <input 
               type="password" 
               placeholder="••••••••" 
               value={newPassword} 
               onChange={(e) => setNewPassword(e.target.value)} 
-              className="w-full border-gray-100 bg-gray-50 border p-4 rounded-xl mb-6 outline-none focus:bg-white focus:ring-2 focus:ring-blue-500 transition-all" 
+              className="w-full border border-slate-300 bg-white p-2.5 text-sm rounded-lg text-slate-900 outline-none focus:ring-1 focus:ring-[#002147] focus:border-[#002147] transition-colors mb-6" 
             />
             <div className="flex gap-3">
-              <button onClick={handleChangePassword} className="flex-1 bg-blue-600 text-white py-3.5 rounded-xl font-bold hover:bg-blue-700">Update Password</button>
-              <button onClick={() => setIsPasswordModalOpen(false)} className="flex-1 bg-gray-100 text-gray-600 py-3.5 rounded-xl font-bold hover:bg-gray-200">Cancel</button>
+              <button onClick={handleChangePassword} className="flex-1 bg-[#002147] text-white py-2.5 rounded-lg text-sm font-semibold hover:bg-[#12427a]">Update Password</button>
+              <button onClick={() => setIsPasswordModalOpen(false)} className="flex-1 bg-slate-100 text-slate-600 py-2.5 rounded-lg text-sm font-semibold hover:bg-slate-200">Cancel</button>
             </div>
           </div>
         </div>
       )}
 
-      {selectedDiploma && (
-        <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center p-2 sm:p-4 z-[70] overflow-y-auto">
-          <div className="bg-white rounded-xl w-full max-h-[95vh] overflow-y-auto mx-auto shadow-2xl" style={{ maxWidth: 'min(95vw, 1000px)' }}>
-            <div className="sticky top-0 bg-white border-b border-gray-100 p-4 sm:p-5 z-50 flex flex-col sm:flex-row justify-between items-center gap-4">
-              <h3 className="text-lg font-bold text-gray-800">Diploma Preview</h3>
-              <div className="flex gap-3">
-                <button onClick={() => {
-                    // Fire dedicated Drive-upload to background (returns JSON, no stream)
-                    fetch(`${API_URL}/api/diplomas/save-to-drive/${selectedDiploma._id}`, {
-                      method: 'POST',
-                      headers: { Authorization: `Bearer ${user.token}` }
-                    }).catch(e => console.warn('Drive save failed:', e));
-                    // Print immediately — no blocking
-                    handlePrintDiploma();
-                  }}
-                  className="bg-green-600 text-white px-4 py-2 rounded-lg hover:bg-green-700 flex items-center gap-2 shadow-sm transition-colors text-sm font-bold">
-                  Print Preview
+      {previewBatch && (
+        <div className="fixed inset-0 bg-slate-900/50 flex items-center justify-center p-4 z-[60]">
+          <div className="bg-white rounded-xl w-full max-w-[95vw] max-h-[90vh] overflow-hidden flex flex-col shadow-2xl animate-in fade-in zoom-in duration-200">
+            <div className="px-6 py-4 border-b border-slate-200 flex flex-wrap justify-between items-center gap-3">
+              <div>
+                <h3 className="text-xl font-semibold text-slate-800">Batch Preview</h3>
+                <p className="text-slate-500 text-sm">{previewBatch.programme} · {previewBatch.certs.length} student{previewBatch.certs.length !== 1 ? 's' : ''}</p>
+              </div>
+              <div className="flex flex-wrap gap-3">
+                <button
+                  onClick={handleDeleteSelectedDiplomas}
+                  disabled={selectedDiplomas.length === 0 || isDeletingDiplomas}
+                  title={selectedDiplomas.length === 0 ? 'Tick the students you want to delete' : 'Delete selected certificates'}
+                  className="bg-white text-red-700 border border-red-200 px-4 py-2 rounded-lg text-sm font-semibold hover:bg-red-50 transition-all flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
+                >
+                  <TrashIcon className="w-5 h-5" />
+                  {isDeletingDiplomas ? 'Deleting...' : `Delete Selected (${selectedDiplomas.length})`}
                 </button>
-                <button onClick={() => setSelectedDiploma(null)}
-                  className="bg-gray-100 text-gray-600 px-4 py-2 rounded-lg hover:bg-gray-200 transition-colors text-sm font-bold">
-                  Close
+                <button
+                  onClick={handleExportDiplomaCSV}
+                  className="bg-slate-100 text-slate-700 px-4 py-2 rounded-lg text-sm font-semibold hover:bg-slate-200 transition-all flex items-center gap-2"
+                >
+                  <CloudArrowUpIcon className="w-5 h-5" />
+                  Export CSV
+                </button>
+                <button
+                  onClick={() => setPreviewProgramme(null)}
+                  className="p-2 rounded-full hover:bg-slate-100 transition-colors"
+                  title="Close"
+                >
+                  <XMarkIcon className="w-6 h-6 text-slate-400" />
                 </button>
               </div>
             </div>
-            <div className="flex-1 overflow-auto p-6 bg-gray-50">
-              <div ref={diplomaCertRef} className="inline-block min-w-full align-middle border rounded-xl overflow-hidden shadow-sm bg-white p-4">
-                <table className="min-w-full text-xs border-separate border-spacing-0">
-                  <thead className="bg-gray-50 sticky top-0 z-20 shadow-sm">
+            <div className="flex-1 overflow-auto p-6">
+              <div className="inline-block min-w-full align-middle border rounded-xl overflow-hidden shadow-sm">
+                <table className="min-w-full text-xs text-left border-separate border-spacing-0">
+                  <thead className="bg-slate-50 sticky top-0 z-20 shadow-sm">
                     <tr>
-                      <th className="p-2 border-b border-r text-left font-bold text-gray-500 uppercase whitespace-nowrap bg-gray-50 sticky left-0 z-30">Roll No</th>
-                      <th className="p-2 border-b border-r text-left font-bold text-gray-500 uppercase whitespace-nowrap">Name</th>
-                      <th className="p-2 border-b border-r text-left font-bold text-gray-500 uppercase whitespace-nowrap">Father's Name</th>
-                      <th className="p-2 border-b border-r text-left font-bold text-gray-500 uppercase whitespace-nowrap">DOB</th>
-                      <th className="p-2 border-b border-r text-left font-bold text-gray-500 uppercase whitespace-nowrap">Programme</th>
-                      <th className="p-2 border-b border-r text-left font-bold text-gray-500 uppercase whitespace-nowrap">Course</th>
-                      <th className="p-2 border-b border-r text-left font-bold text-gray-500 uppercase whitespace-nowrap">Semester</th>
-                      <th className="p-2 border-b border-r text-left font-bold text-gray-500 uppercase whitespace-nowrap">Academic Year</th>
-                      <th className="p-2 border-b border-r text-left font-bold text-gray-500 uppercase whitespace-nowrap">Division</th>
-                      {selectedDiploma.marksData?.papers?.map((p, i) => (
-                         <Fragment key={i}>
-                            <th className="p-2 border-b border-r text-left font-bold text-gray-500 uppercase whitespace-nowrap">Subject {i+1}</th>
-                            <th className="p-2 border-b border-r text-left font-bold text-gray-500 uppercase whitespace-nowrap">Sub {i+1} Max</th>
-                            <th className="p-2 border-b border-r text-left font-bold text-gray-500 uppercase whitespace-nowrap">Sub {i+1} Min</th>
-                            <th className="p-2 border-b border-r text-left font-bold text-gray-500 uppercase whitespace-nowrap">Sub {i+1} Obt</th>
-                         </Fragment>
+                      <th className="px-3 py-2 border-b border-r bg-slate-50 sticky left-0 z-30 font-semibold text-slate-500 whitespace-nowrap">
+                        <label className="flex items-center gap-2 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            aria-label="Select all students"
+                            className="w-4 h-4 cursor-pointer accent-[#002147]"
+                            checked={selectedDiplomas.length === previewBatch.certs.length}
+                            onChange={(e) => setSelectedDiplomaIds(e.target.checked ? previewBatch.certs.map(c => c._id) : [])}
+                          />
+                          Roll No
+                        </label>
+                      </th>
+                      <th className="px-3 py-2 border-b border-r font-semibold text-slate-500 whitespace-nowrap">Certificate No</th>
+                      <th className="px-3 py-2 border-b border-r font-semibold text-slate-500 whitespace-nowrap">DOB</th>
+                      <th className="px-3 py-2 border-b border-r font-semibold text-slate-500 whitespace-nowrap">Student</th>
+                      <th className="px-3 py-2 border-b border-r font-semibold text-slate-500 whitespace-nowrap">Father</th>
+                      <th className="px-3 py-2 border-b border-r font-semibold text-slate-500 whitespace-nowrap">Course</th>
+                      <th className="px-3 py-2 border-b border-r font-semibold text-slate-500 whitespace-nowrap">Semester</th>
+                      <th className="px-3 py-2 border-b border-r font-semibold text-slate-500 whitespace-nowrap">Part</th>
+                      <th className="px-3 py-2 border-b border-r font-semibold text-slate-500 whitespace-nowrap">Academic Yr</th>
+                      <th className="px-3 py-2 border-b border-r font-semibold text-slate-500 whitespace-nowrap">Session</th>
+                      <th className="px-3 py-2 border-b border-r font-semibold text-slate-500 whitespace-nowrap">Exam Flag</th>
+                      <th className="px-3 py-2 border-b border-r font-semibold text-slate-500 whitespace-nowrap">Res Date</th>
+                      {previewPaperSlots.map(i => (
+                        <Fragment key={i}>
+                          <th className="px-3 py-2 border-b border-r font-semibold text-slate-500 whitespace-nowrap">Paper {i + 1}</th>
+                          <th className="px-3 py-2 border-b border-r font-semibold text-slate-500 whitespace-nowrap text-center">P{i + 1} IA</th>
+                          <th className="px-3 py-2 border-b border-r font-semibold text-slate-500 whitespace-nowrap text-center">P{i + 1} TH</th>
+                          <th className="px-3 py-2 border-b border-r font-semibold text-slate-500 whitespace-nowrap text-center">P{i + 1} PR/PW</th>
+                          <th className="px-3 py-2 border-b border-r font-semibold text-slate-500 whitespace-nowrap text-center">P{i + 1} Result</th>
+                        </Fragment>
                       ))}
-                      <th className="p-2 border-b border-r text-left font-bold text-gray-500 uppercase whitespace-nowrap">Total Max</th>
-                      <th className="p-2 border-b border-r text-left font-bold text-gray-500 uppercase whitespace-nowrap">Total Obt</th>
+                      <th className="px-3 py-2 border-b border-r font-semibold text-[#002147] text-center whitespace-nowrap">Max Marks</th>
+                      <th className="px-3 py-2 border-b border-r font-semibold text-[#002147] text-center whitespace-nowrap">Total</th>
+                      <th className="px-3 py-2 border-b font-semibold text-[#002147] whitespace-nowrap">Division</th>
                     </tr>
                   </thead>
-                  <tbody className="bg-white">
-                    <tr className="hover:bg-gray-50 transition-colors">
-                      <td className="p-2 border-r bg-white sticky left-0 z-10 font-mono font-bold text-blue-600 whitespace-nowrap shadow-[2px_0_5px_rgba(0,0,0,0.05)]">{selectedDiploma.rollNo}</td>
-                      <td className="p-2 border-r whitespace-nowrap">{selectedDiploma.candidateName}</td>
-                      <td className="p-2 border-r whitespace-nowrap">{selectedDiploma.fatherName}</td>
-                      <td className="p-2 border-r whitespace-nowrap">{selectedDiploma.dateOfBirth}</td>
-                      <td className="p-2 border-r whitespace-nowrap">{selectedDiploma.programmeName}</td>
-                      <td className="p-2 border-r whitespace-nowrap">{selectedDiploma.courseName}</td>
-                      <td className="p-2 border-r whitespace-nowrap">{selectedDiploma.semester}</td>
-                      <td className="p-2 border-r whitespace-nowrap">{selectedDiploma.academicYear}</td>
-                      <td className="p-2 border-r whitespace-nowrap">{selectedDiploma.division}</td>
-                      {selectedDiploma.marksData?.papers?.map((p, i) => (
-                         <Fragment key={i}>
-                            <td className="p-2 border-r whitespace-nowrap">{p.subjectName}</td>
-                            <td className="p-2 border-r whitespace-nowrap">{p.max}</td>
-                            <td className="p-2 border-r whitespace-nowrap">{p.min}</td>
-                            <td className="p-2 border-r whitespace-nowrap font-semibold">{p.obtained}</td>
-                         </Fragment>
-                      ))}
-                      <td className="p-2 border-r whitespace-nowrap font-bold">{selectedDiploma.marksData?.overallMax}</td>
-                      <td className="p-2 border-r whitespace-nowrap font-bold text-blue-600">{selectedDiploma.marksData?.overallObt}</td>
-                    </tr>
+                  <tbody className="bg-white divide-y divide-slate-200">
+                    {previewBatch.certs.map(c => {
+                      const m = c.marksData || {};
+                      return (
+                        <tr key={c._id} className="hover:bg-slate-50 transition-colors">
+                          <td className="px-3 py-2 border-r bg-white sticky left-0 z-10 font-mono font-semibold text-[#002147] whitespace-nowrap shadow-[2px_0_5px_rgba(0,0,0,0.05)]">
+                            <label className="flex items-center gap-2 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                aria-label={`Select roll number ${c.rollNo}`}
+                                className="w-4 h-4 cursor-pointer accent-[#002147]"
+                                checked={selectedDiplomaIds.includes(c._id)}
+                                onChange={() => toggleDiplomaSelection(c._id)}
+                              />
+                              {c.rollNo}
+                            </label>
+                          </td>
+                          <td className="px-3 py-2 border-r text-slate-500 whitespace-nowrap">{c.certificateNo}</td>
+                          <td className="px-3 py-2 border-r text-slate-500 whitespace-nowrap">{c.dateOfBirth}</td>
+                          <td className="px-3 py-2 border-r font-medium text-slate-800 whitespace-nowrap">{c.candidateName}</td>
+                          <td className="px-3 py-2 border-r text-slate-500 whitespace-nowrap">{c.fatherName}</td>
+                          <td className="px-3 py-2 border-r text-slate-500 whitespace-nowrap">{c.courseName}</td>
+                          <td className="px-3 py-2 border-r text-slate-500 whitespace-nowrap">{c.semester}</td>
+                          <td className="px-3 py-2 border-r text-slate-500 whitespace-nowrap">{m.part}</td>
+                          <td className="px-3 py-2 border-r text-slate-500 whitespace-nowrap">{c.academicYear}</td>
+                          <td className="px-3 py-2 border-r text-slate-500 whitespace-nowrap">{m.session}</td>
+                          <td className="px-3 py-2 border-r text-slate-500 whitespace-nowrap">{m.examFlag}</td>
+                          <td className="px-3 py-2 border-r text-slate-500 whitespace-nowrap">{m.dateOfResult}</td>
+                          {previewPaperSlots.map(i => {
+                            const p = m.papers?.[i] || {};
+                            return (
+                              <Fragment key={i}>
+                                <td className="px-3 py-2 border-r text-slate-500 whitespace-nowrap">{[p.code, p.name].filter(Boolean).join(' - ') || '—'}</td>
+                                <td className="px-3 py-2 border-r text-slate-500 whitespace-nowrap text-center">{p.ia || '—'}</td>
+                                <td className="px-3 py-2 border-r text-slate-500 whitespace-nowrap text-center">{p.th || '—'}</td>
+                                <td className="px-3 py-2 border-r text-slate-500 whitespace-nowrap text-center">{p.prpw || '—'}</td>
+                                <td className="px-3 py-2 border-r text-slate-500 whitespace-nowrap text-center">{p.result || '—'}</td>
+                              </Fragment>
+                            );
+                          })}
+                          <td className="px-3 py-2 border-r text-center text-slate-500 font-semibold">{m.overallMax}</td>
+                          <td className="px-3 py-2 border-r text-center font-semibold text-[#002147] bg-[#f0f4f8]/50">{m.overallObt}</td>
+                          <td className="px-3 py-2 text-slate-500 whitespace-nowrap">{c.division}</td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>

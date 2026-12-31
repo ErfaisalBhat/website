@@ -1,5 +1,6 @@
 const DiplomaCertificate = require('../models/DiplomaCertificate');
 const Signature = require('../models/Signature');
+const mongoose = require('mongoose');
 const csv = require('csv-parse');
 const crypto = require('crypto');
 const JSZip = require('jszip');
@@ -557,6 +558,29 @@ const deleteDiploma = async (req, res) => {
   }
 };
 
+// Delete only the selected diploma certificates
+const deleteSelectedDiplomas = async (req, res) => {
+  try {
+    const { ids } = req.body;
+
+    if (!Array.isArray(ids) || ids.length === 0) {
+      return res.status(400).json({ message: 'No certificates selected' });
+    }
+    if (!ids.every(id => typeof id === 'string' && mongoose.Types.ObjectId.isValid(id))) {
+      return res.status(400).json({ message: 'Invalid certificate ID in selection' });
+    }
+
+    const { deletedCount } = await DiplomaCertificate.deleteMany({ _id: { $in: ids } });
+    if (deletedCount === 0) {
+      return res.status(404).json({ message: 'Selected certificates not found. They may already be deleted.' });
+    }
+
+    res.status(200).json({ message: `${deletedCount} certificate(s) deleted successfully`, deletedCount });
+  } catch (error) {
+    res.status(500).json({ message: 'Error deleting selected certificates', error: error.message });
+  }
+};
+
 // Upload Authorized Signature (PNG only)
 const uploadSignature = async (req, res) => {
   try {
@@ -717,6 +741,7 @@ module.exports = {
   bulkDownload,
   downloadDiplomaPDF,
   deleteDiploma,
+  deleteSelectedDiplomas,
   uploadSignature,
   getActiveSignature,
   getSignatureForCert,
