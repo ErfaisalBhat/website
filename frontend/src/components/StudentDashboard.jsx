@@ -20,8 +20,10 @@ const StudentDashboard = () => {
   const [showPaymentPopup, setShowPaymentPopup] = useState(false);
   const [paymentMessage, setPaymentMessage] = useState('');
   const [pendingPaymentResultId, setPendingPaymentResultId] = useState(null);
+  const [isStartingPayment, setIsStartingPayment] = useState(false);
+  const [paymentError, setPaymentError] = useState('');
   const [toast, setToast] = useState(null); // { message, type: 'success'|'info'|'error' }
-  const [physical, setPhysical] = useState(null); // { open, fee, applications }
+  const [physical, setPhysical] = useState(null); // { open, fee, onlineFee, applications }
   const navigate = useNavigate();
   const certificateRef = useRef();
 
@@ -215,18 +217,9 @@ const StudentDashboard = () => {
         });
       } else if (response.status === 403) {
         const data = await response.json();
-        if (data.requiresPayment || data.paymentUrl || data.message?.includes('fee')) {
-          // Immediately mark payment as initiated on backend so webhook can match this result
-          try {
-            const token2 = localStorage.getItem('studentToken');
-            await fetch(`${API_URL}/api/student/initiate-payment`, {
-              method: 'POST',
-              headers: { 'Authorization': `Bearer ${token2}`, 'Content-Type': 'application/json' },
-              body: JSON.stringify({ resultId })
-            });
-          } catch (e) { console.error('Failed to initiate payment:', e); }
-          localStorage.setItem('pendingPaymentResultId', resultId);
-          setPaymentMessage(data.message || "A miscellaneous fee of ₹1500/- has to be paid to Reissue of e-Certificate after 180 days of declaration of result.");
+        if (data.requiresPayment) {
+          setPaymentError('');
+          setPaymentMessage(data.message);
           setPendingPaymentResultId(resultId);
           setShowPaymentPopup(true);
         } else {
@@ -238,6 +231,29 @@ const StudentDashboard = () => {
     } catch (error) {
       setError('Failed to download certificate');
     }
+  };
+
+  const payForCertificate = async () => {
+    setPaymentError('');
+    setIsStartingPayment(true);
+    try {
+      const response = await fetch(`${API_URL}/api/student/online-certificate/pay`, {
+        method: 'POST',
+        headers: { 'Authorization': `Bearer ${localStorage.getItem('studentToken')}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ resultId: pendingPaymentResultId })
+      });
+      const data = await response.json();
+      if (response.ok) {
+        localStorage.setItem('pendingPaymentResultId', pendingPaymentResultId);
+        // Same tab, so Zoho can send the student back to this page
+        window.location.href = data.paymentUrl;
+        return;
+      }
+      setPaymentError(data.message || 'Could not start the payment. Please try again.');
+    } catch (err) {
+      setPaymentError('Could not reach the server. Please try again.');
+    }
+    setIsStartingPayment(false);
   };
 
   const handleLogout = () => { logoutStudent(); navigate('/'); };
@@ -395,7 +411,11 @@ const StudentDashboard = () => {
                   return d;
                 };
                 
+                // The admin has set the fee to 0, so downloads never lock
+                const alwaysFree = physical?.onlineFee === 0;
+
                 const getDownloadStatus = (result) => {
+                  if (alwaysFree) return { status: 'always_free' };
                   const now = new Date();
                   const fallback = result.createdAt ? new Date(result.createdAt) : now;
                   const resultDate = parseResultDate(result.dateOfResultEnglish, fallback);
@@ -466,7 +486,7 @@ const StudentDashboard = () => {
                             )}
                           </div>
                           <p className="text-[11px] sm:text-[11.5px] text-gray-500 mb-3 leading-relaxed">
-                            {result.paymentStatus === 'paid' && result.lastPaidAt
+                            {alwaysFree ? 'Certificate available for download.' : result.paymentStatus === 'paid' && result.lastPaidAt
                               ? `Certificate available for download for 180 days from payment date ${new Date(result.lastPaidAt).toLocaleDateString('en-GB').replace(/\//g, '-')}.`
                               : `Certificate available for download for 180 days from date of result ${parseResultDate(result.dateOfResultEnglish, result.createdAt ? new Date(result.createdAt) : new Date()).toLocaleDateString('en-GB').replace(/\//g, '-')}.`}
                           </p>
@@ -481,7 +501,7 @@ const StudentDashboard = () => {
 
                         {/* Payment Status */}
                         <div className="mt-3 pt-3 border-t border-gray-100">
-                          {dlStatus.status === 'paid' ? (
+                          {dlStatus.status === 'always_free' ? null : dlStatus.status === 'paid' ? (
                             <div className="space-y-1">
                               <div className="flex items-center gap-1.5">
                                 <svg className="w-3.5 h-3.5 text-green-600 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -576,6 +596,7 @@ const StudentDashboard = () => {
             </div>
             <h3 className="text-lg font-bold text-gray-900 mb-2">Payment Required</h3>
             <p className="text-sm text-gray-500 mb-6">{paymentMessage}</p>
+            {paymentError && <p role="alert" className="mb-4 rounded-lg bg-red-50 p-3 text-sm text-red-700">{paymentError}</p>}
             <div className="flex gap-3 justify-center">
               <button
                 onClick={() => setShowPaymentPopup(false)}
@@ -584,17 +605,14 @@ const StudentDashboard = () => {
                 Cancel
               </button>
               <button
-                onClick={() => {
-                  // Open Zoho payment in a new tab
-                  window.open('https://zohosecurepay.in/checkout/fnh3kn7z-cgd9qc5qmabi4/Payment-For-Certificate', '_blank');
-                  setShowPaymentPopup(false);
-                }}
-                className="px-4 py-2 bg-green-600 text-white rounded-lg hover:bg-green-700 transition-colors font-medium text-sm flex items-center gap-2"
+                onClick={payForCertificate}
+                disabled={isStartingPayment}
+                className="px-4 py-2 bg-green-600 text-white rounded-lg hover:bg-green-700 transition-colors font-medium text-sm flex items-center gap-2 disabled:opacity-50"
               >
                 <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M17 9V7a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2m2 4h10a2 2 0 002-2v-6a2 2 0 00-2-2H9a2 2 0 00-2 2v6a2 2 0 002 2zm7-5a2 2 0 11-4 0 2 2 0 014 0z" />
                 </svg>
-                Proceed to Pay
+                {isStartingPayment ? 'Opening payment page...' : 'Proceed to Pay'}
               </button>
             </div>
           </div>

@@ -27,6 +27,7 @@ const {
   resetSignatureSnapshots
 } = require('../controllers/adminController');
 const { listApplications, checkApplicationPayment, dispatchApplication } = require('../controllers/physicalCertificateController');
+const { getCertificateFees, updateCertificateFees } = require('../controllers/onlineCertificateController');
 const { protect, admin } = require('../middleware/authMiddleware');
 
 const storage = multer.memoryStorage();
@@ -70,5 +71,9 @@ router.post('/reset-signature-snapshots', resetSignatureSnapshots);
 router.get('/physical-certificates', listApplications);
 router.post('/physical-certificates/:id/dispatch', dispatchApplication);
 router.post('/physical-certificates/:id/check-payment', checkApplicationPayment);
+
+// Physical and online certificate fees
+router.get('/certificate-fees', getCertificateFees);
+router.put('/certificate-fees', updateCertificateFees);
 
 module.exports = router;

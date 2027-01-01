@@ -5,7 +5,7 @@
 const PhysicalCertificateRequest = require('../models/PhysicalCertificateRequest');
 const User = require('../models/User');
 const mailSender = require('./mailSender');
-const { getPaymentLink } = require('./zohoPayments');
+const { getPaymentLink, isPaymentForModel } = require('./zohoPayments');
 
 const APPLICATION_NO_PATTERN = /\bPC[0-9A-F]{10}\b/;
 
@@ -138,32 +138,9 @@ const handlePaidLinkEvent = async (paymentLinkId, io) => {
   if (application) await applyLinkStatus(application, link, io);
 };
 
-// Webhook: payment.succeeded. This event may also fire for payment links, and the
-// e-certificate handler unlocks whichever student started paying last. Returns true
-// when the payment was for a physical certificate, so that handler can skip it.
-const isPhysicalCertificatePayment = async (payment) => {
-  const text = JSON.stringify([
-    payment.reference_number, payment.invoice_number, payment.description, payment.meta_data
-  ]);
-  if (APPLICATION_NO_PATTERN.test(text)) return true;
-
-  const paymentId = String(payment.payment_id || '');
-  if (!paymentId) return false;
-  if (await PhysicalCertificateRequest.exists({ paymentId })) return true;
-
-  // The event didn't name an application: look for this payment on the open links
-  const open = await PhysicalCertificateRequest.find({
-    status: 'awaiting_payment',
-    paymentLinkId: { $ne: null },
-    amount: Number(payment.amount) || 0
-  }).sort({ updatedAt: -1 }).limit(20);
-
-  const links = await Promise.allSettled(open.map((a) => getPaymentLink(a.paymentLinkId)));
-  links.filter((l) => l.status === 'rejected')
-    .forEach((l) => console.error('Physical certificate link check failed:', l.reason.message));
-  return links.some((l) => (
-    l.status === 'fulfilled' && (l.value.payments || []).some((p) => String(p.payment_id) === paymentId)
-  ));
-};
+// Webhook: payment.succeeded. See isPaymentForModel.
+const isPhysicalCertificatePayment = (payment) => (
+  isPaymentForModel(payment, PhysicalCertificateRequest, APPLICATION_NO_PATTERN)
+);
 
 module.exports = { syncPayment, handlePaidLinkEvent, isPhysicalCertificatePayment, emailStudentDispatch };

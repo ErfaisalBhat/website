@@ -2,6 +2,7 @@ import { useState, useEffect, Fragment } from 'react';
 import { useAuth } from '../context/AuthContext';
 import Header from './Header';
 import AdminPhysicalCertificates from './AdminPhysicalCertificates';
+import AdminCertificateFees from './AdminCertificateFees';
 
 import toast from 'react-hot-toast';
 import { 
@@ -15,7 +16,8 @@ import {
   EyeIcon,
   PhotoIcon,
   MagnifyingGlassIcon,
-  LockClosedIcon
+  LockClosedIcon,
+  BanknotesIcon
 } from '@heroicons/react/24/outline';
 import { processSignatureImage } from '../utils/signatureUtils';
 
@@ -1053,6 +1055,12 @@ const AdminDashboard = () => {
                   active={activeDiplomaTab === 'signature_settings'}
                   onClick={() => setActiveDiplomaTab('signature_settings')}
                 />
+                <NavItem
+                  icon={BanknotesIcon}
+                  label="Fees"
+                  active={activeDiplomaTab === 'fees'}
+                  onClick={() => setActiveDiplomaTab('fees')}
+                />
               </>
             )}
           </div>
@@ -1980,6 +1988,8 @@ const AdminDashboard = () => {
                   </div>
                 )}
 
+
+                {activeDiplomaTab === 'fees' && <AdminCertificateFees token={user.token} />}
 
                 {activeDiplomaTab === 'signature_settings' && (
                   <div className="bg-white p-5 md:p-6 rounded-xl border border-slate-200">

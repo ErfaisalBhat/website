@@ -5,16 +5,12 @@ const DiplomaCertificate = require('../models/DiplomaCertificate');
 const PhysicalCertificateRequest = require('../models/PhysicalCertificateRequest');
 const { isFailedResult } = require('./studentController');
 const { normalizeDate } = require('./diplomaController');
-const { isConfigured, createPaymentLink } = require('../utils/zohoPayments');
+const { isConfigured, createPaymentLink, studentPortalUrl } = require('../utils/zohoPayments');
+const { getFees } = require('../utils/certificateFees');
 const { syncPayment, emailStudentDispatch } = require('../utils/physicalCertificatePayments');
 
-const getFee = () => {
-  const fee = Number(process.env.PHYSICAL_CERTIFICATE_FEE);
-  return fee > 0 ? fee : null;
-};
-
 // Applications stay closed until the fee and the Zoho credentials are both set
-const isOpen = () => Boolean(getFee()) && isConfigured();
+const isOpen = (fee) => fee > 0 && isConfigured();
 
 const fail = (status, message) => Object.assign(new Error(message), { status });
 
@@ -23,7 +19,7 @@ const handle = (fn) => async (req, res) => {
     await fn(req, res);
   } catch (error) {
     if (error.status) return res.status(error.status).json({ message: error.message });
-    console.error('Physical certificate error:', error);
+    console.error('Certificate request error:', error);
     res.status(500).json({ message: 'Something went wrong. Please try again.' });
   }
 };
@@ -64,7 +60,7 @@ const trySync = async (application, io) => {
 };
 
 // Creates (or resumes) an application and returns the Zoho page to pay on
-const startApplication = async ({ certificate, activeKey, returnPath, contact, io }) => {
+const startApplication = async ({ certificate, activeKey, returnPath, contact, fee, io }) => {
   let application = await PhysicalCertificateRequest.findOne({ activeKey });
 
   if (application) {
@@ -79,6 +75,12 @@ const startApplication = async ({ certificate, activeKey, returnPath, contact, i
       throw fail(409, 'You have already paid for a physical copy of this certificate.');
     }
     application.contact = contact;
+    // The fee has changed since this link was made, and a link's amount can't be edited.
+    // If the old link is paid anyway, the webhook matches it by application number.
+    if (application.amount !== fee) {
+      application.paymentLinkId = null;
+      application.paymentLinkUrl = null;
+    }
     await application.save();
   } else {
     try {
@@ -87,7 +89,7 @@ const startApplication = async ({ certificate, activeKey, returnPath, contact, i
         activeKey,
         contact,
         applicationNo: `PC${crypto.randomBytes(5).toString('hex').toUpperCase()}`,
-        amount: getFee()
+        amount: fee
       });
     } catch (error) {
       if (error.code === 11000) throw fail(409, 'This application is already being processed. Please refresh the page.');
@@ -96,23 +98,21 @@ const startApplication = async ({ certificate, activeKey, returnPath, contact, i
   }
 
   if (!application.paymentLinkUrl) {
-    const amount = getFee();
-    const portal = (process.env.STUDENT_PORTAL_URL || 'https://results.vminstitute.in').replace(/\/+$/, '');
     let link;
     try {
       link = await createPaymentLink({
-        amount,
+        amount: fee,
         description: `Physical certificate ${application.applicationNo}`,
         referenceId: application.applicationNo,
         email: contact.email,
         phone: contact.phone,
-        returnUrl: `${portal}${returnPath}`
+        returnUrl: studentPortalUrl(returnPath)
       });
     } catch (error) {
       console.error('Could not create Zoho payment link:', error.message);
       throw fail(502, 'Could not start the payment. Please try again in a few minutes.');
     }
-    application.amount = amount;
+    application.amount = fee;
     application.paymentLinkId = String(link.payment_link_id);
     application.paymentLinkUrl = link.url;
     await application.save();
@@ -121,8 +121,10 @@ const startApplication = async ({ certificate, activeKey, returnPath, contact, i
   return application.paymentLinkUrl;
 };
 
-const requireOpen = () => {
-  if (!isOpen()) throw fail(503, 'Physical certificate applications are not open yet.');
+// Returns the fee, or throws if applications are closed
+const requireOpen = (fee) => {
+  if (!isOpen(fee)) throw fail(503, 'Physical certificate applications are not open yet.');
+  return fee;
 };
 
 const requireId = (id) => {
@@ -138,11 +140,12 @@ const getDegreeApplications = handle(async (req, res) => {
     .find({ certificateType: 'degree', rollNo, enrolmentNo })
     .sort({ createdAt: -1 });
   const applications = await Promise.all(stored.map((a) => trySync(a, req.app.get('io'))));
-  res.json({ open: isOpen(), fee: getFee(), applications: applications.map(toStudentView) });
+  const { degreePhysical: fee, degreeOnline: onlineFee } = await getFees();
+  res.json({ open: isOpen(fee), fee, onlineFee, applications: applications.map(toStudentView) });
 });
 
 const applyForDegree = handle(async (req, res) => {
-  requireOpen();
+  const fee = requireOpen((await getFees()).degreePhysical);
   const { rollNo, enrolmentNo } = req.student;
   const result = await Result.findOne({
     _id: requireId(req.body.certificateId),
@@ -170,6 +173,7 @@ const applyForDegree = handle(async (req, res) => {
     activeKey: `degree:${result._id}`,
     returnPath: '/student',
     contact: parseContact(req.body.contact),
+    fee,
     io: req.app.get('io')
   });
   res.json({ paymentUrl });
@@ -195,11 +199,12 @@ const getDiplomaApplication = handle(async (req, res) => {
     .findOne({ certificateType: 'diploma', rollNo: cert.rollNo, semester: cert.semester })
     .sort({ createdAt: -1 });
   const application = stored && await trySync(stored, req.app.get('io'));
-  res.json({ open: isOpen(), fee: getFee(), application: toStudentView(application) });
+  const { diplomaPhysical: fee } = await getFees();
+  res.json({ open: isOpen(fee), fee, application: toStudentView(application) });
 });
 
 const applyForDiploma = handle(async (req, res) => {
-  requireOpen();
+  const fee = requireOpen((await getFees()).diplomaPhysical);
   const cert = await findDiploma(req.body);
   const paymentUrl = await startApplication({
     certificate: {
@@ -214,6 +219,7 @@ const applyForDiploma = handle(async (req, res) => {
     activeKey: `diploma:${cert.rollNo}:${cert.semester}`,
     returnPath: '/student/diploma',
     contact: parseContact(req.body.contact),
+    fee,
     io: req.app.get('io')
   });
   res.json({ paymentUrl });
@@ -283,7 +289,12 @@ const dispatchApplication = handle(async (req, res) => {
   }
   res.json({ emailSent });
 });
+
 module.exports = {
+  fail,
+  handle,
+  requireId,
+  findDiploma,
   getDegreeApplications,
   applyForDegree,
   getDiplomaApplication,

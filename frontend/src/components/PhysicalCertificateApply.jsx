@@ -16,7 +16,6 @@ const PhysicalCertificateApply = ({ open, fee, application, defaultName = '', on
 
   const awaitingPayment = application?.status === 'awaiting_payment';
   const inProgress = application && !awaitingPayment && !['dispatched', 'collected'].includes(application.status);
-  const price = awaitingPayment ? application.amount : fee;
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -42,7 +41,7 @@ const PhysicalCertificateApply = ({ open, fee, application, defaultName = '', on
           onClick={() => setShowForm(true)}
           className="w-full rounded-md border border-green-600 bg-white px-4 py-2 text-sm text-green-700 transition-colors hover:bg-green-50"
         >
-          {awaitingPayment ? 'Complete Payment for Physical Certificate' : `Apply for Physical Certificate (₹${price})`}
+          {awaitingPayment ? 'Complete Payment for Physical Certificate' : `Apply for Physical Certificate (₹${fee})`}
         </button>
       ) : (
         <p className="text-xs text-gray-500">Physical certificate applications are not open yet.</p>
@@ -91,7 +90,7 @@ const PhysicalCertificateApply = ({ open, fee, application, defaultName = '', on
                 disabled={submitting}
                 className="rounded-lg bg-green-600 px-4 py-2 text-sm font-medium text-white hover:bg-green-700 disabled:opacity-50"
               >
-                {submitting ? 'Opening payment page...' : `Pay ₹${price}`}
+                {submitting ? 'Opening payment page...' : `Pay ₹${fee}`}
               </button>
             </div>
           </form>

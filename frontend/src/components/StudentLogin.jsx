@@ -4,6 +4,7 @@ import { useAuth } from '../context/AuthContext';
 import StudentHeader from './StudentHeader';
 import ResultSearch from './ResultDec';
 import DiplomaCertificateTemplate from './DiplomaCertificateTemplate';
+import { DIPLOMA_LOOKUP_KEY } from './StudentDiplomaDownload';
 import { useReactToPrint } from 'react-to-print';
 import html2pdf from 'html2pdf.js';
 
@@ -107,6 +108,14 @@ const StudentLogin = () => {
         setDiplomaData(dipData);
         setLoading(false);
         return; // show diploma inline — done
+      }
+
+      // Diploma found, but a fee is due: the diploma portal looks it up and takes payment
+      if (dipRes.status === 402) {
+        const [year, month, day] = dateOfBirth.split('-');
+        sessionStorage.setItem(DIPLOMA_LOOKUP_KEY, JSON.stringify({ rollNo, dateOfBirth: `${day}-${month}-${year}` }));
+        navigate('/student/diploma');
+        return;
       }
 
       // ── 2. Try degree lookup ─────────────────────────────────────────────

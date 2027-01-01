@@ -9,6 +9,7 @@ const path = require('path');
 const fs = require('fs');
 const { parseCertificateCSV } = require('../utils/csvTemplate');
 const { uploadFileToDrive } = require('../utils/googleDriveUploader');
+const { getDiplomaAccess } = require('../utils/onlineCertificatePayments');
 
 // ── Signature resolver ────────────────────────────────────────────────────────
 // Resolves the correct Signature record for a given DiplomaCertificate.
@@ -336,6 +337,19 @@ const studentDownload = async (req, res) => {
       return res.status(401).json({ message: 'Invalid Date of Birth' });
     }
 
+    // The certificate itself is only sent once it can be downloaded
+    const access = await getDiplomaAccess(matchedCert);
+    if (!access.allowed) {
+      return res.status(402).json({
+        requiresPayment: true,
+        fee: access.fee,
+        message: access.message,
+        _id: matchedCert._id,
+        rollNo: matchedCert.rollNo,
+        candidateName: matchedCert.candidateName
+      });
+    }
+
     res.status(200).json(matchedCert);
   } catch (error) {
     res.status(500).json({ message: 'Lookup failed', error: error.message });
@@ -483,6 +497,12 @@ const downloadDiplomaPDF = async (req, res) => {
     const cert = await DiplomaCertificate.findById(id);
     if (!cert) {
       return res.status(404).json({ message: 'Certificate not found' });
+    }
+
+    // This also serves a public route, where the online fee applies
+    if (!req.user) {
+      const access = await getDiplomaAccess(cert);
+      if (!access.allowed) return res.status(402).json({ requiresPayment: true, message: access.message });
     }
 
     const bgImagePath = path.join(__dirname, '../../frontend/public/Blue.png');

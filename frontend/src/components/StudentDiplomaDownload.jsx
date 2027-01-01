@@ -11,8 +11,9 @@ const API_URL = import.meta.env.VITE_API_URL || "http://localhost:5000";
 const TAB_DOWNLOAD = 'download';
 const TAB_VERIFY   = 'verify';
 
-// Holds the lookup details while the student is away on the payment page
-const RETURN_KEY = 'diplomaPhysicalReturn';
+// Holds the lookup details while the student is away on the payment page, or when
+// the login page sends them here to pay
+export const DIPLOMA_LOOKUP_KEY = 'diplomaLookup';
 
 // ── Shared UI helpers ─────────────────────────────────────────────────────────
 const InfoRow = ({ label, value }) =>
@@ -35,6 +36,9 @@ const StudentDiplomaDownload = () => {
   const [isSavingPDF, setIsSavingPDF] = useState(false);
   const certificateRef = useRef();
   const [physical, setPhysical] = useState(null); // { open, fee, application, lookup }
+  const [paymentDue, setPaymentDue] = useState(null); // { fee, message, candidateName, lookup }
+  const [isStartingPayment, setIsStartingPayment] = useState(false);
+  const [paymentError, setPaymentError] = useState('');
 
   // ── Verify tab state ─────────────────────────────────────────────────────
   const [certNo, setCertNo]           = useState('');
@@ -85,6 +89,8 @@ const StudentDiplomaDownload = () => {
     setDlLoading(true);
     setCertificate(null);
     setPhysical(null);
+    setPaymentDue(null);
+    setPaymentError('');
     try {
       const res = await fetch(`${API_URL}/api/diplomas/student-download`, {
         method: 'POST',
@@ -95,6 +101,10 @@ const StudentDiplomaDownload = () => {
       if (res.ok) {
         setCertificate(data);
         fetchPhysical({ ...lookup, certificateId: data._id });
+      } else if (data.requiresPayment) {
+        const certLookup = { ...lookup, certificateId: data._id };
+        setPaymentDue({ ...data, lookup: certLookup });
+        fetchPhysical(certLookup);
       } else setDlError(data.message || 'No certificate found matching those details.');
     } catch {
       setDlError('Connection to server failed.');
@@ -106,6 +116,36 @@ const StudentDiplomaDownload = () => {
   const handleDlSubmit = (e) => {
     e.preventDefault();
     findCertificate(dlForm);
+  };
+
+  const rememberLookup = ({ rollNo, dateOfBirth }) => {
+    sessionStorage.setItem(DIPLOMA_LOOKUP_KEY, JSON.stringify({ rollNo, dateOfBirth }));
+  };
+
+  // ── Online certificate fee ───────────────────────────────────────────────
+  const payForOnline = async () => {
+    setPaymentError('');
+    setIsStartingPayment(true);
+    try {
+      const res = await fetch(`${API_URL}/api/diplomas/online-certificate/pay`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(paymentDue.lookup)
+      });
+      const data = await res.json();
+      if (res.ok) {
+        rememberLookup(paymentDue.lookup);
+        // Same tab, so Zoho can send the student back to this page
+        window.location.href = data.paymentUrl;
+        return;
+      }
+      // Already paid, for example in another tab
+      if (res.status === 409) findCertificate(paymentDue.lookup);
+      else setPaymentError(data.message || 'Could not start the payment. Please try again.');
+    } catch {
+      setPaymentError('Connection to server failed.');
+    }
+    setIsStartingPayment(false);
   };
 
   // ── Physical certificate ─────────────────────────────────────────────────
@@ -131,15 +171,15 @@ const StudentDiplomaDownload = () => {
     });
     const data = await res.json();
     if (!res.ok) throw new Error(data.message);
-    sessionStorage.setItem(RETURN_KEY, JSON.stringify({ rollNo: lookup.rollNo, dateOfBirth: lookup.dateOfBirth }));
+    rememberLookup(lookup);
     return data.paymentUrl;
   };
 
-  // Back from the payment page: look the diploma up again to show its status
+  // Back from the payment page, or sent here by the login page: look the diploma up
   useEffect(() => {
-    const saved = sessionStorage.getItem(RETURN_KEY);
+    const saved = sessionStorage.getItem(DIPLOMA_LOOKUP_KEY);
     if (!saved) return;
-    sessionStorage.removeItem(RETURN_KEY);
+    sessionStorage.removeItem(DIPLOMA_LOOKUP_KEY);
     const lookup = JSON.parse(saved);
     setDlForm(lookup);
     findCertificate(lookup);
@@ -176,6 +216,18 @@ const StudentDiplomaDownload = () => {
       {icon}
       {label}
     </button>
+  );
+
+  const physicalApply = physical && (
+    <div className="w-full max-w-md mt-3 text-center">
+      <PhysicalCertificateApply
+        open={physical.open}
+        fee={physical.fee}
+        application={physical.application}
+        defaultName={(certificate || paymentDue)?.candidateName}
+        onApply={applyForPhysical}
+      />
+    </div>
   );
 
   return (
@@ -340,6 +392,30 @@ const StudentDiplomaDownload = () => {
           )}
         </div>
 
+        {/* ── Online certificate fee due (Download tab) ─────────────────────── */}
+        {activeTab === TAB_DOWNLOAD && paymentDue && (
+          <div className="bg-white rounded-2xl shadow-xl p-8 border border-gray-100 flex flex-col items-center mt-8">
+            <h3 className="text-xl font-bold text-gray-800 mb-1">Payment Required</h3>
+            <p className="text-sm text-gray-500 mb-4">{paymentDue.candidateName} (Roll No: {paymentDue.rollNo})</p>
+            <p className="text-gray-600 mb-6 text-center max-w-md">{paymentDue.message}</p>
+            {paymentError && (
+              <p role="alert" className="mb-4 rounded-lg bg-red-50 p-3 text-sm text-red-700">{paymentError}</p>
+            )}
+            <button
+              type="button"
+              onClick={payForOnline}
+              disabled={isStartingPayment}
+              className="bg-blue-800 text-white font-bold py-3 px-6 rounded-xl hover:bg-blue-900 transition-colors shadow-md disabled:opacity-50"
+            >
+              {isStartingPayment ? 'Opening payment page...' : `Pay ₹${paymentDue.fee} to Download`}
+            </button>
+            <p className="mt-3 text-xs text-gray-500 text-center">
+              Already paid? Click "Find My Certificate" again after a minute.
+            </p>
+            {physicalApply}
+          </div>
+        )}
+
         {/* ── Certificate preview (Download tab) ────────────────────────────── */}
         {activeTab === TAB_DOWNLOAD && certificate && (
           <div className="bg-white rounded-2xl shadow-xl p-8 border border-gray-100 flex flex-col items-center mt-8">
@@ -359,17 +435,7 @@ const StudentDiplomaDownload = () => {
               </button>
             </div>
 
-            {physical && (
-              <div className="w-full max-w-md mt-3 text-center">
-                <PhysicalCertificateApply
-                  open={physical.open}
-                  fee={physical.fee}
-                  application={physical.application}
-                  defaultName={certificate.candidateName}
-                  onApply={applyForPhysical}
-                />
-              </div>
-            )}
+            {physicalApply}
 
             {/* Hidden template for PDF generation */}
             <div style={{ position: 'absolute', top: '-9999px', left: '-9999px' }}>

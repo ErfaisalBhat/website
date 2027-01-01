@@ -87,4 +87,36 @@ const createPaymentLink = ({ amount, description, referenceId, email, phone, ret
 const getPaymentLink = (paymentLinkId) =>
   request('GET', `/paymentlinks/${encodeURIComponent(paymentLinkId)}`);
 
-module.exports = { isConfigured, createPaymentLink, getPaymentLink };
+const studentPortalUrl = (path) => (
+  `${(process.env.STUDENT_PORTAL_URL || 'https://results.vminstitute.in').replace(/\/+$/, '')}${path}`
+);
+
+// Webhook: payment.succeeded. This event may also fire for payment links, and the
+// fixed checkout page's handler unlocks whichever student started paying last. Returns
+// true when the payment was made on one of this model's links, so it can be skipped.
+const isPaymentForModel = async (payment, Model, referencePattern) => {
+  const text = JSON.stringify([
+    payment.reference_number, payment.invoice_number, payment.description, payment.meta_data
+  ]);
+  if (referencePattern.test(text)) return true;
+
+  const paymentId = String(payment.payment_id || '');
+  if (!paymentId) return false;
+  if (await Model.exists({ paymentId })) return true;
+
+  // The event didn't name a reference: look for this payment on the open links
+  const open = await Model.find({
+    status: 'awaiting_payment',
+    paymentLinkId: { $ne: null },
+    amount: Number(payment.amount) || 0
+  }).sort({ updatedAt: -1 }).limit(20);
+
+  const links = await Promise.allSettled(open.map((a) => getPaymentLink(a.paymentLinkId)));
+  links.filter((l) => l.status === 'rejected')
+    .forEach((l) => console.error('Payment link check failed:', l.reason.message));
+  return links.some((l) => (
+    l.status === 'fulfilled' && (l.value.payments || []).some((p) => String(p.payment_id) === paymentId)
+  ));
+};
+
+module.exports = { isConfigured, createPaymentLink, getPaymentLink, studentPortalUrl, isPaymentForModel };

@@ -4,6 +4,7 @@ const { verifyStudent, getStudentResults, generateCertificate, verifyCertificate
 const { protectStudent } = require('../middleware/authMiddleware');
 const { uploadCertificatePdf } = require('../controllers/pdfUploadController');
 const { getDegreeApplications, applyForDegree } = require('../controllers/physicalCertificateController');
+const { payForDegree } = require('../controllers/onlineCertificateController');
 
 const router = express.Router();
 const storage = multer.memoryStorage();
@@ -22,5 +23,6 @@ router.post('/save-certificate-to-drive', protectStudent, upload.single('file'),
 router.post('/initiate-payment', protectStudent, initiatePayment);
 router.get('/physical-certificates', protectStudent, getDegreeApplications);
 router.post('/physical-certificates', protectStudent, applyForDegree);
+router.post('/online-certificate/pay', protectStudent, payForDegree);
 
 module.exports = router;

@@ -21,6 +21,7 @@ const {
 
 const { uploadCertificatePdf } = require('../controllers/pdfUploadController');
 const { getDiplomaApplication, applyForDiploma } = require('../controllers/physicalCertificateController');
+const { payForDiploma } = require('../controllers/onlineCertificateController');
 
 const storage = multer.memoryStorage();
 const upload = multer({ storage });
@@ -35,6 +36,7 @@ router.get('/active-signature', getActiveSignature);
 router.get('/cert-signature/:id', getSignatureForCert);   // ← signature for a specific cert
 router.post('/physical-certificate/status', getDiplomaApplication);
 router.post('/physical-certificate/apply', applyForDiploma);
+router.post('/online-certificate/pay', payForDiploma);
 
 // Admin-only endpoints
 router.post('/upload', protect, admin, upload.single('file'), uploadDiplomas);

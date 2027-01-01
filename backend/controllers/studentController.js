@@ -4,6 +4,7 @@ const PDFDocument = require('pdfkit');
 const fs = require('fs');
 const path = require('path');
 const https = require('https');
+const { getDegreeAccess } = require('../utils/onlineCertificatePayments');
 
 /**
  * Downloads an image from a URL and returns a base64 data URI.
@@ -210,56 +211,16 @@ const generateCertificate = async (req, res) => {
       return res.status(403).json({ message: 'Certificate is not available for students with Absent / Essential Repeat / Failed status.' });
     }
 
-    // --- ZOHO PAYMENT LOGIC (ENABLED) ---
-      const FREE_PERIOD_DAYS = 180;
-      const currentDate = new Date();
-      const zohoCheckoutBaseUrl = "https://zohosecurepay.in/checkout/9sdqjs08-yj6kfy0fx7l46/TESTFORCERT";
-      const finalPaymentUrl = `${zohoCheckoutBaseUrl}?Result_ID=${result._id}`;
-
-            let resultDate = null;
-      if (result.dateOfResultEnglish) {
-        let str = String(result.dateOfResultEnglish).trim();
-        if (/^\d{5}$/.test(str)) {
-          resultDate = new Date(Math.round((parseInt(str, 10) - 25569) * 86400 * 1000));
-        } else {
-          const parts = str.split(/[-/]/);
-          if (parts.length === 3) {
-            resultDate = new Date(parseInt(parts[2], 10), parseInt(parts[1], 10) - 1, parseInt(parts[0], 10));
-          } else {
-            str = str.replace(/(\d+)(st|nd|rd|th)/, '$1');
-            resultDate = new Date(str);
-          }
-        }
-      }
-      if (isNaN(resultDate?.getTime())) {
-        resultDate = result.createdAt || currentDate;
-      }
-
-      if (result.paymentStatus === 'paid' && result.lastPaidAt) {
-        const paidDiffDays = Math.floor((currentDate - result.lastPaidAt) / (1000 * 60 * 60 * 24));
-        if (paidDiffDays >= FREE_PERIOD_DAYS) {
-          result.paymentStatus = 'unpaid';
-          result.transactionId = null;
-          await result.save();
-
-          return res.status(403).json({
-            success: false,
-            message: "A miscellaneous fee of \u20B91500/- has to be paid to Reissue of e-Certificate after 180 days.",
-            paymentUrl: finalPaymentUrl
-          });
-        }
-      } else {
-        // Prevent negative diff days if currentDate is before resultDate (e.g. testing)
-        const freeDiffDays = Math.floor((currentDate - resultDate) / (1000 * 60 * 60 * 24));
-        if (freeDiffDays >= FREE_PERIOD_DAYS) {
-          return res.status(403).json({
-            success: false,
-            message: "A miscellaneous fee of \u20B91500/- has to be paid to Reissue of e-Certificate after 180 days of declaration of result.",
-            paymentUrl: finalPaymentUrl
-          });
-        }
-      }
-      // --- END ZOHO PAYMENT LOGIC ---
+    // Free for 180 days from the result, then for 180 days after each payment
+    const access = await getDegreeAccess(result);
+    if (!access.allowed) {
+      return res.status(403).json({
+        success: false,
+        requiresPayment: true,
+        fee: access.fee,
+        message: access.message
+      });
+    }
 
     if (!result.certificateNo) {
       if (result.sNo) {
@@ -596,7 +557,7 @@ const verifyCertificate = async (req, res) => {
   }
 };
 
-// Called BEFORE redirecting student to Zoho — marks which result is about to be paid
+// Only called by pages loaded before payForDegree replaced it
 const initiatePayment = async (req, res) => {
   try {
     const { resultId } = req.body;
