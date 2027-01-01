@@ -5,6 +5,7 @@ const fs = require('fs');
 const path = require('path');
 const https = require('https');
 const { getDegreeAccess } = require('../utils/onlineCertificatePayments');
+const { toText, escapeRegex } = require('../utils/validation');
 
 /**
  * Downloads an image from a URL and returns a base64 data URI.
@@ -57,26 +58,13 @@ const isFailedResult = (result) => {
 
 const verifyStudent = async (req, res) => {
   try {
-    const { rollNo, dateOfBirth } = req.body;
-
-    console.log('Searching for student with:', { rollNo, dateOfBirth });
+    const rollNo = toText(req.body.rollNo);
+    const dateOfBirth = toText(req.body.dateOfBirth);
 
     // Find student result with matching credentials, grabbing the most recent upload
-    const studentResult = await Result.findOne({ rollNo: rollNo })
+    const studentResult = await Result.findOne({ rollNo })
       .sort({ createdAt: -1 })
       .select("status rollNo enrolmentNo candidateNameEnglish dateOfBirth");
-
-    if (studentResult) {
-      console.log('DB value:', studentResult.dateOfBirth);
-      console.log('Received value:', req.body.dateOfBirth);
-      console.log('Types:', typeof studentResult.dateOfBirth, typeof req.body.dateOfBirth);
-    }
-
-    if (studentResult) {
-      console.log('DB value:', studentResult.dateOfBirth);
-      console.log('Received value:', req.body.dateOfBirth);
-      console.log('Types:', typeof studentResult.dateOfBirth, typeof req.body.dateOfBirth);
-    }
 
     if (!studentResult) {
       return res.status(401).json({ message: 'No results found for these credentials' });
@@ -131,13 +119,6 @@ const verifyStudent = async (req, res) => {
     const stdInputDate = standardizeDate(dateOfBirth);
     const stdStoredDate = standardizeDate(studentResult.dateOfBirth);
 
-    console.log('Comparing dates:', {
-      input: dateOfBirth,
-      stored: studentResult.dateOfBirth,
-      stdInput: stdInputDate,
-      stdStored: stdStoredDate
-    });
-
     if (stdInputDate !== stdStoredDate && dateOfBirth !== studentResult.dateOfBirth) {
       return res.status(401).json({ 
         message: 'Invalid date of birth' 
@@ -153,8 +134,6 @@ const verifyStudent = async (req, res) => {
       process.env.JWT_SECRET,
       { expiresIn: '1d' }
     );
-
-    console.log("status:", studentResult.status);
 
     res.json({
       token,
@@ -179,7 +158,10 @@ const getStudentResults = async (req, res) => {
       rollNo,
       enrolmentNo,
       status: 'approved'
-    }).populate('student', 'profileImageId');
+    })
+      // The page doesn't show these, so they don't leave the server
+      .select('-snapshotAuthSignatureImage -snapshotControllerSignatureImage -dateOfBirth -certificateDriveVersions -uploadedBy')
+      .populate('student', 'profileImageId');
 
     if (!results.length) {
       return res.status(404).json({ message: 'No approved results found' });
@@ -487,7 +469,7 @@ const verifyCertificate = async (req, res) => {
         orConditions.push({ certificateNo: `VMI-${rollStr}-${sNoStr}` });
 
         result = await Result.findOne({
-          rollNo: { $regex: new RegExp(`^${rollStr}$`, 'i') },
+          rollNo: { $regex: new RegExp(`^${escapeRegex(rollStr)}$`, 'i') },
           $or: orConditions,
           status: 'approved'
         }).populate('student', 'profileImageId');
@@ -499,7 +481,7 @@ const verifyCertificate = async (req, res) => {
       result = await Result.findOne({
         $or: [
           { certificateNo: certificateNo },
-          { certificateNo: { $regex: new RegExp(`^${certificateNo}$`, 'i') } }
+          { certificateNo: { $regex: new RegExp(`^${escapeRegex(certificateNo)}$`, 'i') } }
         ],
         status: 'approved'
       }).populate('student', 'profileImageId');
@@ -518,7 +500,7 @@ const verifyCertificate = async (req, res) => {
       }
 
       result = await Result.findOne({
-        rollNo: { $regex: new RegExp(`^${rollStr}$`, 'i') },
+        rollNo: { $regex: new RegExp(`^${escapeRegex(rollStr)}$`, 'i') },
         $or: orConditions,
         status: 'approved'
       }).populate('student', 'profileImageId');
@@ -557,42 +539,11 @@ const verifyCertificate = async (req, res) => {
   }
 };
 
-// Only called by pages loaded before payForDegree replaced it
-const initiatePayment = async (req, res) => {
-  try {
-    const { resultId } = req.body;
-    const { rollNo, enrolmentNo } = req.student;
-
-    const result = await Result.findOne({
-      _id: resultId,
-      rollNo,
-      enrolmentNo,
-      status: 'approved'
-    });
-
-    if (!result) {
-      return res.status(404).json({ message: 'Result not found' });
-    }
-
-    // Mark this result as "payment initiated" with a timestamp
-    result.paymentInitiated = true;
-    result.paymentInitiatedAt = new Date();
-    await result.save();
-
-    console.log(`💳 Payment initiated for Result ID: ${resultId} by Roll No: ${rollNo}`);
-    res.json({ success: true, message: 'Payment initiation recorded' });
-  } catch (error) {
-    console.error('Error initiating payment:', error);
-    res.status(500).json({ message: 'Server error', error: error.message });
-  }
-};
-
 module.exports = {
   isFailedResult,
   verifyStudent,
   getStudentResults,
   generateCertificate,
-  verifyCertificate,
-  initiatePayment
+  verifyCertificate
 };
 

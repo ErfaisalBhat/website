@@ -5,7 +5,28 @@ const CertificateSignature = require('../models/CertificateSignature');
 const { processCSV, processExcel } = require('../utils/fileParser');
 const mailSender = require('../utils/mailSender');
 const mongoose = require('mongoose');
+const crypto = require('crypto');
 const { uploadFileToDrive, deleteFileFromDrive } = require('../utils/googleDriveUploader');
+const { detectImage, passwordProblem, escapeHtml } = require('../utils/validation');
+
+const IMAGE_TYPES_MESSAGE = 'Please upload a JPG, PNG or WebP image';
+
+// Adds the staff member a batch belongs to. Only these fields: the whole record would
+// include the password hash.
+const withStaffMember = (as) => [
+  {
+    $lookup: {
+      from: 'users',
+      let: { staffId: '$uploadedBy' },
+      pipeline: [
+        { $match: { $expr: { $eq: ['$_id', '$$staffId'] } } },
+        { $project: { name: 1, email: 1, role: 1 } }
+      ],
+      as
+    }
+  },
+  { $unwind: { path: `$${as}`, preserveNullAndEmptyArrays: true } }
+];
 
 // Admin uploads student data -> Creates "draft" results
 const uploadStudents = async (req, res) => {
@@ -52,7 +73,8 @@ const uploadStudents = async (req, res) => {
     for (const data of parsedResults) {
       // Generate a batch-scoped unique email so each upload is completely independent
       const batchEmail = `${data.email.split('@')[0]}_${batchId}@student.com`;
-      const password = data.dateOfBirth ? data.dateOfBirth.replace(/-/g, '') : 'student123';
+      // Never used to log in: students sign in with roll number + date of birth
+      const password = crypto.randomBytes(24).toString('hex');
 
       let student;
       try {
@@ -122,15 +144,7 @@ const getDraftBatches = async (req, res) => {
           studentCount: { $sum: 1 }
         }
       },
-      {
-        $lookup: {
-          from: 'users',
-          localField: 'uploadedBy',
-          foreignField: '_id',
-          as: 'uploader'
-        }
-      },
-      { $unwind: { path: '$uploader', preserveNullAndEmptyArrays: true } },
+      ...withStaffMember('uploader'),
       { $sort: { createdAt: -1 } }
     ]);
     res.json(batches);
@@ -156,15 +170,7 @@ const getPendingResults = async (req, res) => {
           studentCount: { $sum: 1 }
         }
       },
-      {
-        $lookup: {
-          from: 'users',
-          localField: 'uploadedBy',
-          foreignField: '_id',
-          as: 'teacher'
-        }
-      },
-      { $unwind: { path: '$teacher', preserveNullAndEmptyArrays: true } },
+      ...withStaffMember('teacher'),
       { $sort: { createdAt: -1 } }
     ]);
     res.json(batches);
@@ -191,15 +197,7 @@ const getApprovedBatches = async (req, res) => {
           studentCount: { $sum: 1 }
         }
       },
-      {
-        $lookup: {
-          from: 'users',
-          localField: 'uploadedBy',
-          foreignField: '_id',
-          as: 'teacher'
-        }
-      },
-      { $unwind: { path: '$teacher', preserveNullAndEmptyArrays: true } },
+      ...withStaffMember('teacher'),
       { $sort: { createdAt: -1 } }
     ]);
     res.json(batches);
@@ -348,6 +346,9 @@ const getPendingBatchPreview = async (req, res) => {
 const addTeacher = async (req, res) => {
   try {
     const { name, email, password } = req.body;
+    const problem = passwordProblem(password);
+    if (problem) return res.status(400).json({ message: problem });
+
     const teacherExists = await User.findOne({ email });
     if (teacherExists) return res.status(201).json({ message: 'Teacher already exists' });
 
@@ -359,12 +360,12 @@ const addTeacher = async (req, res) => {
       Welcome to Result Management System
     </div>
     <div style="padding: 20px;">
-      <p style="font-size: 16px; margin: 0;">Dear <strong>${teacher.name}</strong>,</p>
+      <p style="font-size: 16px; margin: 0;">Dear <strong>${escapeHtml(teacher.name)}</strong>,</p>
       <p style="font-size: 16px; margin: 15px 0 0;">You have been registered as a Teacher in the Result Management System Portal by the Administrator.</p>
       <div style="padding: 15px; border: 1px solid #ddd; border-radius: 8px; background-color: #f9f9f9; margin: 15px 0; font-size: 16px;">
         <p style="margin: 0 0 8px 0;"><strong>Portal URL:</strong> <a href="https://resultsadmin.vminstitute.in/login" style="color: #4CAF50; text-decoration: none;">https://resultsadmin.vminstitute.in/login</a></p>
-        <p style="margin: 0 0 8px 0;"><strong>Email ID:</strong> ${teacher.email}</p>
-        <p style="margin: 0;"><strong>Password:</strong> ${password}</p>
+        <p style="margin: 0 0 8px 0;"><strong>Email ID:</strong> ${escapeHtml(teacher.email)}</p>
+        <p style="margin: 0;"><strong>Password:</strong> ${escapeHtml(password)}</p>
       </div>
       <p style="font-size: 16px; color: #555; margin: 0;">
         <strong>Important:</strong> Please ensure you keep this information confidential and do not share it with anyone.
@@ -385,13 +386,15 @@ const addTeacher = async (req, res) => {
 const removeTeacher = async (req, res) => {
   try {
     const teacherId = req.params.teacherId;
-    if (!mongoose.Types.ObjectId.isValid(teacherId)) return res.status(201).json({ message: 'Invalid teacher ID' });
+    // The dashboard shows "Teacher removed" for any 2xx answer, so a refusal must not be one
+    if (!mongoose.Types.ObjectId.isValid(teacherId)) return res.status(400).json({ message: 'Invalid teacher ID' });
 
     const pendingResults = await Result.findOne({ uploadedBy: teacherId, status: 'pending' });
-    if (pendingResults) return res.status(201).json({ message: 'Cannot remove teacher with pending results.' });
+    if (pendingResults) return res.status(409).json({ message: 'Cannot remove teacher with pending results.' });
 
-    const removedTeacher = await User.findByIdAndDelete(teacherId);
-    if (!removedTeacher) return res.status(201).json({ message: 'Teacher not found' });
+    // Teachers only, so this can never remove an admin
+    const removedTeacher = await User.findOneAndDelete({ _id: teacherId, role: 'teacher' });
+    if (!removedTeacher) return res.status(404).json({ message: 'Teacher not found' });
 
     res.json({ message: 'Teacher removed successfully' });
   } catch (error) {
@@ -403,10 +406,12 @@ const changeTeacherPassword = async (req, res) => {
   try {
     const teacherId = req.params.teacherId;
     const { newPassword } = req.body;
-    if (!newPassword) return res.status(201).json({ message: 'Password is required' });
+    const problem = passwordProblem(newPassword);
+    if (problem) return res.status(400).json({ message: problem });
 
-    const user = await User.findById(teacherId);
-    if (!user) return res.status(201).json({ message: 'Teacher not found' });
+    // Teachers only. An admin's password is changed on the server with utils/setPassword.js
+    const user = await User.findOne({ _id: teacherId, role: 'teacher' });
+    if (!user) return res.status(404).json({ message: 'Teacher not found' });
 
     user.password = newPassword; // Hashing handled by pre-save hook
     await user.save();
@@ -417,11 +422,11 @@ const changeTeacherPassword = async (req, res) => {
       Your Login Credentials Updated
     </div>
     <div style="padding: 20px;">
-      <p style="font-size: 16px; margin: 0;">Dear <strong>${user.name}</strong>,</p>
+      <p style="font-size: 16px; margin: 0;">Dear <strong>${escapeHtml(user.name)}</strong>,</p>
       <p style="font-size: 16px; margin: 15px 0 0;">Your password for the Result Management System Portal has been updated by the Admin.</p>
       <div style="padding: 15px; border: 1px solid #ddd; border-radius: 8px; background-color: #f9f9f9; margin: 15px 0; font-size: 16px;">
-        <p style="margin: 0;"><strong>Email ID:</strong> ${user.email}</p>
-        <p style="margin: 0;"><strong>New Password:</strong> ${newPassword}</p>
+        <p style="margin: 0;"><strong>Email ID:</strong> ${escapeHtml(user.email)}</p>
+        <p style="margin: 0;"><strong>New Password:</strong> ${escapeHtml(newPassword)}</p>
       </div>
       <p style="font-size: 16px; color: #555; margin: 0;">
         <strong>Important:</strong> Please ensure you keep this information confidential and do not share it with anyone.
@@ -546,6 +551,8 @@ const uploadStudentPhoto = async (req, res) => {
       console.log('Error: No file in request');
       return res.status(400).json({ message: 'No image uploaded' });
     }
+    const image = detectImage(req.file.buffer);
+    if (!image) return res.status(400).json({ message: IMAGE_TYPES_MESSAGE });
 
     // Check if result is already published — no photo changes allowed after approval
     const publishedResult = await Result.findOne({ student: studentId, status: 'approved' });
@@ -563,14 +570,14 @@ const uploadStudentPhoto = async (req, res) => {
     console.log('Uploading to Google Drive...');
 
     // Use a cleaner filename with the student's roll number
-    const ext = req.file.originalname.split('.').pop() || 'jpg';
     const rollNumber = existingStudent?.rollNo || studentId;
-    const fileName = `${rollNumber}_Photo.${ext}`;
+    const fileName = `${rollNumber}_Photo.${image.ext}`;
 
     const driveResult = await uploadFileToDrive({
       buffer: req.file.buffer,
-      mimeType: req.file.mimetype,
+      mimeType: image.mimeType,
       fileName,
+      isPublic: true // certificates and the verification page show it
     });
 
     console.log('Google Drive upload successful. File ID:', driveResult.fileId);
@@ -601,22 +608,8 @@ const uploadStudentPhoto = async (req, res) => {
     console.error('CRITICAL UPLOAD ERROR:', error);
     res.status(500).json({
       message: 'Photo Upload Failed',
-      error: error.message,
-      stack: process.env.NODE_ENV === 'development' ? error.stack : undefined,
+      error: error.message
     });
-  }
-};
-
-
-// Get student photo URL by student ID (public route — no auth)
-const getStudentPhoto = async (req, res) => {
-  try {
-    const { id } = req.params;
-    const student = await User.findById(id).select('profileImageId');
-    if (!student) return res.status(404).json({ message: 'Student not found' });
-    res.json({ imageUrl: student.profileImageId || null });
-  } catch (error) {
-    res.status(500).json({ message: 'Error fetching student photo', error: error.message });
   }
 };
 
@@ -628,10 +621,12 @@ const uploadCertificateSignature = async (req, res) => {
     const { role, signatoryLabel } = req.body;
     if (!role) return res.status(400).json({ message: 'Role is required' });
 
+    const image = detectImage(req.file.buffer);
+    if (!image) return res.status(400).json({ message: IMAGE_TYPES_MESSAGE });
+
     // Convert file buffer to base64 data URI for storage
-    const mimeType = req.file.mimetype || 'image/png';
     const base64 = req.file.buffer.toString('base64');
-    const dataUri = `data:${mimeType};base64,${base64}`;
+    const dataUri = `data:${image.mimeType};base64,${base64}`;
 
     // Deactivate any existing signature for this role before adding new one
     await CertificateSignature.updateMany({ role }, { isActive: false });
@@ -742,7 +737,6 @@ module.exports = {
   deleteSelectedResults,
   updateBatchResults,
   uploadStudentPhoto,
-  getStudentPhoto,
   uploadCertificateSignature,
   getActiveCertificateSignature,
   deactivateCertificateSignature,

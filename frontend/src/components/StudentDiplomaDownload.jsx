@@ -72,6 +72,7 @@ const StudentDiplomaDownload = () => {
       uploadFormData.append('type', 'diploma');
       await fetch(`${API_URL}/api/diplomas/save-certificate-to-drive`, {
         method: 'POST',
+        headers: { Authorization: `Bearer ${certificate?.copyToken}` },
         body: uploadFormData
       });
       await html2pdf().set(opt).from(element).save();

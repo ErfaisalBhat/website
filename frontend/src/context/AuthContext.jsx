@@ -20,8 +20,6 @@ export const AuthProvider = ({ children }) => {
 
   const login = async (email, password) => {
     try {
-      console.log('Attempting login with:', email, password); // Debug log
-      
       const API_URL = import.meta.env.VITE_API_URL || "http://localhost:5000";
       const response = await fetch(`${API_URL}/api/auth/login`, {
         method: 'POST',
@@ -32,7 +30,6 @@ export const AuthProvider = ({ children }) => {
       });
 
       const data = await response.json();
-      console.log('Login response:', data); // Debug log
 
       if (response.ok) {
         if (data.role === 'admin') {

@@ -1,7 +1,8 @@
 const express = require('express');
 const router = express.Router();
-const multer = require('multer');
-const { protect, admin } = require('../middleware/authMiddleware');
+const { protect, admin, protectDiplomaCopy } = require('../middleware/authMiddleware');
+const { limitDiplomaLookup } = require('../middleware/rateLimiters');
+const { memoryUpload } = require('../middleware/uploads');
 const {
   uploadDiplomas,
   listDiplomas,
@@ -19,24 +20,21 @@ const {
   saveToDrive
 } = require('../controllers/diplomaController');
 
-const { uploadCertificatePdf } = require('../controllers/pdfUploadController');
+const { receivePdf, saveDiplomaPdf } = require('../controllers/pdfUploadController');
 const { getDiplomaApplication, applyForDiploma } = require('../controllers/physicalCertificateController');
 const { payForDiploma } = require('../controllers/onlineCertificateController');
 
-const storage = multer.memoryStorage();
-const upload = multer({ storage });
+const upload = memoryUpload(15);
 
 // Public endpoints
 router.get('/verify/:certificateNo(*)', verifyDiploma);
-router.post('/verify-by-credentials', verifyDiplomaByRollAndDob);
-router.post('/student-download', studentDownload);
-router.get('/student-download-pdf/:id', downloadDiplomaPDF);
-router.post('/save-certificate-to-drive', upload.single('file'), uploadCertificatePdf);
-router.get('/active-signature', getActiveSignature);
+router.post('/verify-by-credentials', limitDiplomaLookup, verifyDiplomaByRollAndDob);
+router.post('/student-download', limitDiplomaLookup, studentDownload);
+router.post('/save-certificate-to-drive', protectDiplomaCopy, receivePdf, saveDiplomaPdf);
 router.get('/cert-signature/:id', getSignatureForCert);   // ← signature for a specific cert
-router.post('/physical-certificate/status', getDiplomaApplication);
-router.post('/physical-certificate/apply', applyForDiploma);
-router.post('/online-certificate/pay', payForDiploma);
+router.post('/physical-certificate/status', limitDiplomaLookup, getDiplomaApplication);
+router.post('/physical-certificate/apply', limitDiplomaLookup, applyForDiploma);
+router.post('/online-certificate/pay', limitDiplomaLookup, payForDiploma);
 
 // Admin-only endpoints
 router.post('/upload', protect, admin, upload.single('file'), uploadDiplomas);
@@ -50,6 +48,7 @@ router.delete('/:id', protect, admin, deleteDiploma);
 // Signature management endpoints
 router.post('/signature', protect, admin, upload.single('file'), uploadSignature);
 router.get('/signature', protect, admin, getActiveSignature);
+router.get('/active-signature', protect, admin, getActiveSignature);
 router.delete('/signature/:id', protect, admin, deactivateSignature);
 router.post('/signature/:id/deactivate', protect, admin, deactivateSignature);
 

@@ -39,6 +39,8 @@ const userSchema = new mongoose.Schema({
   },
   resetPasswordToken: String,
   resetPasswordExpires: Date,
+  // Logins older than this are refused
+  passwordChangedAt: Date,
 }, { timestamps: true });
 
 
@@ -94,6 +96,8 @@ async function sendUserInformation(email, name, password) {
 // Hash password before saving
 userSchema.pre('save', async function (next) {
   if (!this.isModified('password')) return next();
+  // Whole seconds, because that is how a login token stores the time it was made
+  if (!this.isNew) this.passwordChangedAt = new Date(Math.floor(Date.now() / 1000) * 1000);
   this.password = await bcrypt.hash(this.password, 10);
   next();
 });

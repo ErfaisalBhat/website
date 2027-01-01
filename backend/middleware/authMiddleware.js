@@ -14,15 +14,21 @@ const protect = async (req, res, next) => {
         (process.env.JWT_SECRET ? '' : ' (JWT_SECRET is NOT set!)'));
       return res.status(401).json({ message: `Not authorized, token failed (${error.message})` });
     }
+    let user;
     try {
-      req.user = await User.findById(decoded.id).select('-password');
+      user = await User.findById(decoded.id).select('-password');
     } catch (error) {
       console.error(`[auth] user lookup failed: ${error.message}`);
       return res.status(500).json({ message: 'Auth user lookup failed', error: error.message });
     }
-    if (!req.user) {
+    if (!user) {
       return res.status(401).json({ message: 'Not authorized, user no longer exists' });
     }
+    // A new password signs out every earlier login, including one that was stolen
+    if (user.passwordChangedAt && decoded.iat * 1000 < user.passwordChangedAt.getTime()) {
+      return res.status(401).json({ message: 'The password was changed. Please log in again.' });
+    }
+    req.user = user;
     return next();
   }
 
@@ -56,6 +62,11 @@ const protectStudent = async (req, res, next) => {
     const token = req.headers.authorization.split(' ')[1];
     const decoded = jwt.verify(token, process.env.JWT_SECRET);
 
+    // Staff logins are signed with the same key, but don't name a student
+    if (!decoded.rollNo || !decoded.enrolmentNo) {
+      return res.status(401).json({ message: 'Not authorized' });
+    }
+
     // Add student info to request
     req.student = {
       rollNo: decoded.rollNo,
@@ -68,4 +79,17 @@ const protectStudent = async (req, res, next) => {
   }
 };
 
-module.exports = { protect, admin, teacher, protectStudent }; 
+// Diplomas have no login. The page receives this token together with the diploma, once the
+// right date of birth was given.
+const protectDiplomaCopy = (req, res, next) => {
+  try {
+    const { diplomaId } = jwt.verify(req.headers.authorization.split(' ')[1], process.env.JWT_SECRET);
+    if (!diplomaId) return res.status(401).json({ message: 'Not authorized' });
+    req.diplomaId = diplomaId;
+    next();
+  } catch (error) {
+    res.status(401).json({ message: 'Not authorized' });
+  }
+};
+
+module.exports = { protect, admin, teacher, protectStudent, protectDiplomaCopy }; 

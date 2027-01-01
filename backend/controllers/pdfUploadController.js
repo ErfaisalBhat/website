@@ -1,6 +1,10 @@
 const { uploadFileToDrive, createFileOnDrive } = require('../utils/googleDriveUploader');
 const Result = require('../models/Result');
+const DiplomaCertificate = require('../models/DiplomaCertificate');
 const crypto = require('crypto');
+const { fail, handle, requireId } = require('./physicalCertificateController');
+const { memoryUpload } = require('../middleware/uploads');
+const { isPdf } = require('../utils/validation');
 
 /**
  * Computes a stable content hash by stripping volatile PDF metadata
@@ -27,101 +31,77 @@ function computeStableHash(buffer) {
   return hash.digest('hex');
 }
 
-const uploadCertificatePdf = async (req, res) => {
-  try {
-    if (!req.file) {
-      return res.status(400).json({ message: 'No PDF file uploaded' });
-    }
+// The routes check who is asking before this runs, so strangers can't send large files
+const receivePdf = memoryUpload(20).single('file');
 
-    const { rollNo, type, resultId, certificateNo } = req.body;
-    console.log(`[pdfUploadController] Received upload request. Type: ${type}, RollNo: ${rollNo}, ResultId: ${resultId}, CertNo: ${certificateNo}`);
-
-    // ── For student certificates ─────────────────────────────────────────────
-    // SAVE RULE:
-    //   • Same rollNo + same course (same resultId) → saved ONCE, never again
-    //   • Same rollNo + different course            → saved separately (different resultId)
-    //   • html2canvas always gives different binary, so hash-based dedup is
-    //     replaced by a simple "already saved" flag: certificateDriveLatestHash
-    // ─────────────────────────────────────────────────────────────────────────
-    if (resultId && type === 'certificate') {
-
-      // Check if this exact result was already saved to Drive
-      const existing = await Result.findById(resultId)
-        .select('certificateDriveLatestHash certificateDriveVersions certificateNo rollNo')
-        .lean();
-
-      if (existing && existing.certificateDriveLatestHash) {
-        // Already saved once — skip silently, no duplicate file created
-        console.log(`[pdfUploadController] Already saved once for resultId ${resultId}. Skipping.`);
-        return res.json({
-          message: 'Certificate already saved (skipped duplicate upload)',
-          fileId: null,
-          alreadySaved: true
-        });
-      }
-
-      // First save for this result → upload to Drive
-      const certNo    = certificateNo || existing?.certificateNo || resultId;
-      const fileName  = `${rollNo || 'Student'}_${certNo}.pdf`;
-      const folderId  = process.env.GOOGLE_DRIVE_CERTIFICATE_FOLDER_ID || process.env.GOOGLE_DRIVE_FOLDER_ID;
-
-      console.log(`[pdfUploadController] First save for resultId ${resultId}. Uploading as: ${fileName}`);
-
-      const driveResult = await createFileOnDrive({
-        buffer:   req.file.buffer,
-        mimeType: 'application/pdf',
-        fileName,
-        folderId
-      });
-
-      // Mark as saved — use a non-null hash value so the flag is set
-      const savedHash = computeStableHash(req.file.buffer);
-
-      await Result.findByIdAndUpdate(resultId, {
-        $push: {
-          certificateDriveVersions: {
-            fileId:     driveResult.fileId,
-            hash:       savedHash,
-            fileName,
-            uploadedAt: new Date()
-          }
-        },
-        $set: { certificateDriveLatestHash: savedHash }
-      });
-
-      console.log(`[pdfUploadController] Saved to Drive. FileId: ${driveResult.fileId}, Result: ${resultId}`);
-
-      return res.json({
-        message:     'PDF uploaded to Google Drive successfully',
-        fileId:      driveResult.fileId,
-        webViewLink: driveResult.webViewLink,
-      });
-    }
-
-    // ── Non-certificate uploads (diploma etc.) — use original overwrite behaviour ──
-    const fileName = `${rollNo || 'Student'}.pdf`;
-
-    let folderId = process.env.GOOGLE_DRIVE_FOLDER_ID;
-    if (type === 'diploma' && process.env.GOOGLE_DRIVE_DIPLOMA_FOLDER_ID) {
-      folderId = process.env.GOOGLE_DRIVE_DIPLOMA_FOLDER_ID;
-    }
-
-    const driveResult = await uploadFileToDrive({
-      buffer: req.file.buffer,
-      mimeType: 'application/pdf',
-      fileName,
-      folderId
-    });
-
-    res.json({
-      message: 'PDF uploaded to Google Drive successfully',
-      fileId: driveResult.fileId,
-      webViewLink: driveResult.webViewLink
-    });
-  } catch (error) {
-    console.error('PDF Drive Upload Error:', error);
-    res.status(500).json({ message: 'Failed to upload PDF to Drive', error: error.message });
-  }
+// Files are named from our own records, never from what the browser sends
+const requirePdf = (file) => {
+  if (!file) throw fail(400, 'No PDF file uploaded');
+  if (!isPdf(file.buffer)) throw fail(400, 'Only PDF files can be saved');
 };
 
-module.exports = { uploadCertificatePdf };
+// ── Degree ───────────────────────────────────────────────────────────────────
+// SAVE RULE:
+//   • Same rollNo + same course (same resultId) → saved ONCE, never again
+//   • Same rollNo + different course            → saved separately (different resultId)
+//   • html2canvas always gives different binary, so hash-based dedup is
+//     replaced by a simple "already saved" flag: certificateDriveLatestHash
+
+const saveDegreePdf = handle(async (req, res) => {
+  requirePdf(req.file);
+
+  // Only the student's own result: the roll number comes from their login
+  const { rollNo, enrolmentNo } = req.student;
+  const result = await Result
+    .findOne({ _id: requireId(req.body.resultId), rollNo, enrolmentNo, status: 'approved' })
+    .select('certificateDriveLatestHash certificateNo rollNo');
+  if (!result) throw fail(404, 'Certificate not found');
+
+  if (result.certificateDriveLatestHash) {
+    return res.json({ message: 'Certificate already saved (skipped duplicate upload)', alreadySaved: true });
+  }
+
+  const fileName = `${result.rollNo}_${result.certificateNo || result._id}.pdf`;
+  const driveResult = await createFileOnDrive({
+    buffer:   req.file.buffer,
+    mimeType: 'application/pdf',
+    fileName,
+    folderId: process.env.GOOGLE_DRIVE_CERTIFICATE_FOLDER_ID || process.env.GOOGLE_DRIVE_FOLDER_ID
+  });
+
+  // Mark as saved — use a non-null hash value so the flag is set
+  const savedHash = computeStableHash(req.file.buffer);
+  await Result.findByIdAndUpdate(result._id, {
+    $push: {
+      certificateDriveVersions: {
+        fileId:     driveResult.fileId,
+        hash:       savedHash,
+        fileName,
+        uploadedAt: new Date()
+      }
+    },
+    $set: { certificateDriveLatestHash: savedHash }
+  });
+
+  console.log(`[pdfUploadController] Saved to Drive. FileId: ${driveResult.fileId}, Result: ${result._id}`);
+  res.json({ message: 'PDF uploaded to Google Drive successfully' });
+});
+
+// ── Diploma ──────────────────────────────────────────────────────────────────
+
+const saveDiplomaPdf = handle(async (req, res) => {
+  requirePdf(req.file);
+
+  const cert = await DiplomaCertificate.findById(req.diplomaId).select('rollNo');
+  if (!cert) throw fail(404, 'Certificate not found');
+
+  await uploadFileToDrive({
+    buffer: req.file.buffer,
+    mimeType: 'application/pdf',
+    fileName: `${cert.rollNo}.pdf`,
+    folderId: process.env.GOOGLE_DRIVE_DIPLOMA_FOLDER_ID || process.env.GOOGLE_DRIVE_FOLDER_ID
+  });
+  res.json({ message: 'PDF uploaded to Google Drive successfully' });
+});
+
+module.exports = { receivePdf, saveDegreePdf, saveDiplomaPdf };

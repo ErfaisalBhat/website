@@ -15,8 +15,8 @@ const url = require('url');
 const path = require('path');
 require('dotenv').config({ path: path.join(__dirname, '../.env') });
 
-const credentials = require('../uploads/credentials.json');
-const { client_id, client_secret, redirect_uris } = credentials.web;
+const { loadGoogleCredentials } = require('../config/googleCredentials');
+const { client_id, client_secret } = loadGoogleCredentials();
 
 const oAuth2Client = new google.auth.OAuth2(
   client_id,

@@ -1,6 +1,5 @@
 const express = require('express');
 const router = express.Router();
-const multer = require('multer');
 const { 
   uploadStudents, 
   assignBatch, 
@@ -20,7 +19,6 @@ const {
   deleteSelectedResults,
   updateBatchResults,
   uploadStudentPhoto,
-  getStudentPhoto,
   uploadCertificateSignature,
   getActiveCertificateSignature,
   deactivateCertificateSignature,
@@ -29,12 +27,9 @@ const {
 const { listApplications, checkApplicationPayment, dispatchApplication } = require('../controllers/physicalCertificateController');
 const { getCertificateFees, updateCertificateFees } = require('../controllers/onlineCertificateController');
 const { protect, admin } = require('../middleware/authMiddleware');
+const { memoryUpload } = require('../middleware/uploads');
 
-const storage = multer.memoryStorage();
-const upload = multer({ storage });
-
-// Public route — no auth needed so <img> tags can load photos directly
-router.get('/student-photo/:id', getStudentPhoto);
+const upload = memoryUpload(15);
 
 router.use(protect);
 router.use(admin);

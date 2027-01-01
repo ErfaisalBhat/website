@@ -2,38 +2,46 @@ const express = require('express');
 const router = express.Router();
 const crypto = require('crypto');
 const Result = require('../models/Result');
+const { isConfigured } = require('../utils/zohoPayments');
 const { handlePaidLinkEvent, isPhysicalCertificatePayment } = require('../utils/physicalCertificatePayments');
 const { handleOnlinePaidLink, isOnlineCertificatePayment } = require('../utils/onlineCertificatePayments');
+
+// Zoho signs every message with the key from Settings > Developer Space > Webhooks, and
+// sends the signature as "t=<time>,v=<signature>", made from "<time>.<message>".
+// https://www.zoho.com/in/payments/developerdocs/webhooks/verification/
+const isSignedByZoho = (req) => {
+  const secret = process.env.ZOHO_WEBHOOK_SECRET;
+  const header = req.get('x-zoho-webhook-signature') || '';
+  const time = header.match(/(?:^|,)\s*t=([^,]+)/)?.[1];
+  const signature = header.match(/(?:^|,)\s*v=([^,]+)/)?.[1]?.trim();
+  if (!secret || !time || !signature || !req.rawBody) return false;
+
+  // Zoho's guide doesn't say if the key is used as text or as the bytes it spells out, or
+  // if the signature is hex or base64. Each needs the secret key, so all are accepted.
+  const keys = [secret];
+  if (/^([0-9a-f]{2})+$/i.test(secret)) keys.push(Buffer.from(secret, 'hex'));
+  const received = Buffer.from(signature, /^[0-9a-f]{64}$/i.test(signature) ? 'hex' : 'base64');
+
+  return keys.some((key) => {
+    const expected = crypto.createHmac('sha256', key).update(`${time}.`).update(req.rawBody).digest();
+    return received.length === expected.length && crypto.timingSafeEqual(received, expected);
+  });
+};
 
 // POST /api/zoho/webhook
 router.post('/webhook', async (req, res) => {
   try {
-    // ── DEBUG: Log ALL headers Zoho sends ────────────────────────────────────
-    // This helps us see exactly what headers/signature format Zoho uses
-    console.log('📩 Webhook Headers:', JSON.stringify(req.headers, null, 2));
-    console.log('📦 Webhook Body:', JSON.stringify(req.body, null, 2));
-
-    // ── Signature Verification (LOG ONLY — does not block) ───────────────────
-    const secret = process.env.ZOHO_WEBHOOK_SECRET;
-    const zohoSignature = req.headers['x-zoho-signature']
-                       || req.headers['x-zoho-webhook-token']
-                       || req.headers['authorization'];
-
-    if (zohoSignature && secret) {
-      const computedBase64 = crypto.createHmac('sha256', secret).update(JSON.stringify(req.body)).digest('base64');
-      const computedHex    = crypto.createHmac('sha256', secret).update(JSON.stringify(req.body)).digest('hex');
-      console.log('🔑 Zoho sent signature  :', zohoSignature);
-      console.log('🔑 Our computed (base64):', computedBase64);
-      console.log('🔑 Our computed (hex)   :', computedHex);
-      console.log('✅ Signature match (base64)?', zohoSignature === computedBase64);
-      console.log('✅ Signature match (hex)?   ', zohoSignature === computedHex);
-    } else {
-      console.warn('⚠️ No signature header found — Zoho may use a different header name');
+    // Anyone can send a message to this address, so an unsigned one is never acted on
+    if (!isSignedByZoho(req)) {
+      console.warn(process.env.ZOHO_WEBHOOK_SECRET
+        ? '⚠️ Zoho webhook refused: its signature does not match ZOHO_WEBHOOK_SECRET. If this was a real payment, copy the signing key from Zoho into .env again.'
+        : '⚠️ Zoho webhook refused: ZOHO_WEBHOOK_SECRET is not set in .env');
+      return res.status(401).send('Invalid signature');
     }
-    // ─────────────────────────────────────────────────────────────────────────
 
     const payload = req.body;
     const payment = payload?.event_object?.payment;
+    console.log('📩 Zoho webhook:', payload.event_type);
 
     // Payment links are matched to the exact online or physical certificate they were made for
     if (payload.event_type === 'payment_link.paid') {
@@ -42,9 +50,16 @@ router.post('/webhook', async (req, res) => {
       return res.status(200).send('Webhook processed successfully');
     }
 
-    // Zoho sends 'payment.succeeded' with status: 'succeeded'
-    if (payload.event_type === 'payment.succeeded' && payment?.status === 'succeeded') {
+    // Zoho sends 'payment.succeeded' with status: 'succeeded'. Only the old fixed checkout
+    // page needs it, and that page is only used while payment links are not set up.
+    if (payload.event_type === 'payment.succeeded' && payment?.status === 'succeeded' && !isConfigured()) {
       if (await isPhysicalCertificatePayment(payment) || await isOnlineCertificatePayment(payment)) {
+        return res.status(200).send('Webhook processed successfully');
+      }
+
+      // Zoho may send the same payment twice, and it must only unlock one certificate
+      const paymentId = String(payment.payment_id || '');
+      if (!paymentId || await Result.exists({ transactionId: paymentId })) {
         return res.status(200).send('Webhook processed successfully');
       }
 
@@ -61,14 +76,12 @@ router.post('/webhook', async (req, res) => {
       if (result) {
         result.paymentStatus = 'paid';
         result.lastPaidAt = new Date();
-        result.transactionId = payment.payment_id || null;
+        result.transactionId = paymentId;
         result.paymentInitiated = false;
         await result.save();
         console.log(`✅ Certificate unlocked for Result ID: ${result._id} | Roll No: ${result.rollNo}`);
       } else {
-        console.warn('⚠️ Payment succeeded but no matching pending payment found!');
-        console.warn('📧 Email:', payment.receipt_email);
-        console.warn('💳 Payment ID:', payment.payment_id);
+        console.warn('⚠️ Payment succeeded but no matching pending payment found! Payment ID:', paymentId);
       }
     }
 

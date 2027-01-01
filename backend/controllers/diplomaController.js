@@ -1,6 +1,7 @@
 const DiplomaCertificate = require('../models/DiplomaCertificate');
 const Signature = require('../models/Signature');
 const mongoose = require('mongoose');
+const jwt = require('jsonwebtoken');
 const csv = require('csv-parse');
 const crypto = require('crypto');
 const JSZip = require('jszip');
@@ -10,6 +11,7 @@ const fs = require('fs');
 const { parseCertificateCSV } = require('../utils/csvTemplate');
 const { uploadFileToDrive } = require('../utils/googleDriveUploader');
 const { getDiplomaAccess } = require('../utils/onlineCertificatePayments');
+const { toText, detectImage } = require('../utils/validation');
 
 // ── Signature resolver ────────────────────────────────────────────────────────
 // Resolves the correct Signature record for a given DiplomaCertificate.
@@ -59,6 +61,9 @@ const normalizeDate = (d) => {
   // Fallback: strip all separators and return as-is
   return str.replace(/[-/]/g, '');
 };
+
+// An empty date never matches, or a diploma uploaded with "-" would open for anyone
+const isSameDate = (a, b) => normalizeDate(a) !== '' && normalizeDate(a) === normalizeDate(b);
 
 // Helper to parse "Obt/Max" strings
 const parseMarks = (val) => {
@@ -308,8 +313,8 @@ const verifyDiploma = async (req, res) => {
       academicYear: cert.academicYear,
       division: cert.division,
       issuedAt: cert.issuedAt,
-      isValid: isValid ? 'Valid ✓' : 'Tampered ✗',
-      marksData: cert.marksData // Return details for preview
+      // Never add marksData here: it holds the date of birth, which is the student's password
+      isValid: isValid ? 'Valid ✓' : 'Tampered ✗'
     });
   } catch (error) {
     res.status(500).json({ message: 'Verification failed', error: error.message });
@@ -319,7 +324,8 @@ const verifyDiploma = async (req, res) => {
 // Public Student Self-service Lookup
 const studentDownload = async (req, res) => {
   try {
-    const { rollNo, dateOfBirth } = req.body;
+    const rollNo = toText(req.body.rollNo);
+    const dateOfBirth = toText(req.body.dateOfBirth);
     if (!rollNo || !dateOfBirth) {
       return res.status(400).json({ message: 'Roll Number and Date of Birth are required' });
     }
@@ -330,8 +336,7 @@ const studentDownload = async (req, res) => {
       return res.status(404).json({ message: 'No diploma certificates found for this Roll Number' });
     }
 
-    const inputDob = normalizeDate(dateOfBirth);
-    const matchedCert = certs.find(c => normalizeDate(c.dateOfBirth) === inputDob);
+    const matchedCert = certs.find(c => isSameDate(c.dateOfBirth, dateOfBirth));
 
     if (!matchedCert) {
       return res.status(401).json({ message: 'Invalid Date of Birth' });
@@ -350,7 +355,9 @@ const studentDownload = async (req, res) => {
       });
     }
 
-    res.status(200).json(matchedCert);
+    // Allows this browser to save a copy of the PDF, without the date of birth being sent again
+    const copyToken = jwt.sign({ diplomaId: matchedCert._id }, process.env.JWT_SECRET, { expiresIn: '1d' });
+    res.status(200).json({ ...matchedCert.toJSON(), copyToken });
   } catch (error) {
     res.status(500).json({ message: 'Lookup failed', error: error.message });
   }
@@ -359,7 +366,8 @@ const studentDownload = async (req, res) => {
 // Public: Verify diploma by Roll No + DOB (same window as degree verification)
 const verifyDiplomaByRollAndDob = async (req, res) => {
   try {
-    const { rollNo, dateOfBirth } = req.body;
+    const rollNo = toText(req.body.rollNo);
+    const dateOfBirth = toText(req.body.dateOfBirth);
     if (!rollNo || !dateOfBirth) {
       return res.status(400).json({ message: 'Roll Number and Date of Birth are required' });
     }
@@ -369,8 +377,7 @@ const verifyDiplomaByRollAndDob = async (req, res) => {
       return res.status(404).json({ message: 'No diploma certificate found for this Roll Number' });
     }
 
-    const inputDob = normalizeDate(dateOfBirth);
-    const cert = certs.find(c => normalizeDate(c.dateOfBirth) === inputDob);
+    const cert = certs.find(c => isSameDate(c.dateOfBirth, dateOfBirth));
 
     if (!cert) {
       return res.status(401).json({ message: 'Date of Birth does not match our records' });
@@ -499,14 +506,10 @@ const downloadDiplomaPDF = async (req, res) => {
       return res.status(404).json({ message: 'Certificate not found' });
     }
 
-    // This also serves a public route, where the online fee applies
-    if (!req.user) {
-      const access = await getDiplomaAccess(cert);
-      if (!access.allowed) return res.status(402).json({ requiresPayment: true, message: access.message });
-    }
-
     const bgImagePath = path.join(__dirname, '../../frontend/public/Blue.png');
-    const outputPath = path.join(__dirname, `../uploads/${cert.rollNo}_Diploma.pdf`);
+    // Not named after the roll number: that comes from the uploaded CSV, and "../" in it
+    // would write the file into another folder
+    const outputPath = path.join(__dirname, `../uploads/${cert._id}_Diploma.pdf`);
 
     // Use the signature that was active at issuance, not the current one
     const { signaturePath, signatoryLabel } = await resolveSignatureForCert(cert);
@@ -612,7 +615,7 @@ const uploadSignature = async (req, res) => {
     const mimeType = req.file.mimetype;
     const extension = path.extname(req.file.originalname).toLowerCase();
 
-    if (mimeType !== 'image/png' || extension !== '.png') {
+    if (mimeType !== 'image/png' || extension !== '.png' || detectImage(req.file.buffer)?.ext !== 'png') {
       return res.status(400).json({ message: 'Only PNG images are allowed' });
     }
 
@@ -661,7 +664,7 @@ const getActiveSignature = async (req, res) => {
 const getSignatureForCert = async (req, res) => {
   try {
     const { id } = req.params;
-    const cert = await DiplomaCertificate.findById(id).select('signatureId');
+    const cert = mongoose.isValidObjectId(id) && await DiplomaCertificate.findById(id).select('signatureId');
     if (!cert) {
       return res.status(404).json({ message: 'Certificate not found' });
     }
@@ -700,7 +703,7 @@ const saveToDrive = async (req, res) => {
 
     const bgImagePath = path.join(__dirname, '../../frontend/public/Blue.png');
     // Use a unique temp filename to avoid collisions from concurrent requests
-    const outputPath = path.join(__dirname, `../uploads/${cert.rollNo}_${Date.now()}_drive.pdf`);
+    const outputPath = path.join(__dirname, `../uploads/${cert._id}_${Date.now()}_drive.pdf`);
 
     // Use the signature that was active at issuance, not the current one
     const { signaturePath, signatoryLabel } = await resolveSignatureForCert(cert);
@@ -753,7 +756,7 @@ const saveToDrive = async (req, res) => {
 };
 
 module.exports = {
-  normalizeDate,
+  isSameDate,
   uploadDiplomas,
   listDiplomas,
   verifyDiploma,

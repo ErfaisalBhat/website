@@ -4,7 +4,8 @@ const Result = require('../models/Result');
 const DiplomaCertificate = require('../models/DiplomaCertificate');
 const PhysicalCertificateRequest = require('../models/PhysicalCertificateRequest');
 const { isFailedResult } = require('./studentController');
-const { normalizeDate } = require('./diplomaController');
+const { isSameDate } = require('./diplomaController');
+const { toText } = require('../utils/validation');
 const { isConfigured, createPaymentLink, studentPortalUrl } = require('../utils/zohoPayments');
 const { getFees } = require('../utils/certificateFees');
 const { syncPayment, emailStudentDispatch } = require('../utils/physicalCertificatePayments');
@@ -184,10 +185,11 @@ const applyForDegree = handle(async (req, res) => {
 const findDiploma = async ({ certificateId, rollNo, dateOfBirth }) => {
   const cert = await DiplomaCertificate.findOne({
     _id: requireId(certificateId),
-    rollNo: String(rollNo ?? '')
+    rollNo: toText(rollNo)
   });
-  if (!cert || !dateOfBirth || normalizeDate(cert.dateOfBirth) !== normalizeDate(dateOfBirth)) {
-    throw fail(404, 'No diploma certificate found matching those details');
+  // 401 is what counts as a wrong attempt in rateLimiters.js
+  if (!cert || !isSameDate(cert.dateOfBirth, toText(dateOfBirth))) {
+    throw fail(401, 'No diploma certificate found matching those details');
   }
   return cert;
 };

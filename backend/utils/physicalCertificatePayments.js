@@ -6,12 +6,9 @@ const PhysicalCertificateRequest = require('../models/PhysicalCertificateRequest
 const User = require('../models/User');
 const mailSender = require('./mailSender');
 const { getPaymentLink, isPaymentForModel } = require('./zohoPayments');
+const { escapeHtml } = require('./validation');
 
 const APPLICATION_NO_PATTERN = /\bPC[0-9A-F]{10}\b/;
-
-const escapeHtml = (value) => String(value ?? '').replace(/[&<>"']/g, (c) => (
-  { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]
-));
 
 const emailAdmin = async (application) => {
   const recipients = process.env.ADMIN_NOTIFY_EMAIL

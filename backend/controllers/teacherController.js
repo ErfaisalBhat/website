@@ -1,6 +1,15 @@
 const mongoose = require('mongoose');
 const Result = require('../models/Result');
 const { computeRemark } = require('../utils/remarkCalculator');
+const { toText } = require('../utils/validation');
+
+// Once submitted, a batch can only be changed again after the admin sends it back
+const EDITABLE_STATUSES = ['draft', 'disapproved'];
+
+// A number, or A/AB (absent), or E/ER (essential repeat), or blank
+const isValidMark = (mark, maxMarks) => (
+  /^(\d+\.?\d*|\.\d+|A|AB|E|ER)?$/.test(mark) && !(parseFloat(mark) > (maxMarks || 100))
+);
 
 // Get all batches assigned to teacher
 const getAssignedBatches = async (req, res) => {
@@ -52,33 +61,45 @@ const getBatchResults = async (req, res) => {
 const saveProgress = async (req, res) => {
   try {
     const { results } = req.body; // Array of { resultId, iaMarks, meMarks }
+    const sent = new Map(results.map((item) => [toText(item.resultId), item]));
+    const stored = await Result.find({ _id: { $in: [...sent.keys()] } })
+      .select('uploadedBy status rollNo iaMaxMarks meMaxMarks');
 
-    await Promise.all(results.map(async (item) => {
-      const existing = await Result.findById(item.resultId);
-      if (!existing) return;
-      
+    // Everything is checked before anything is saved
+    const updates = [];
+    for (const existing of stored) {
       // Ensure only the assigned teacher can save progress
       if (existing.uploadedBy.toString() !== req.user._id.toString()) {
-        throw new Error('Not authorized to modify this result');
+        return res.status(403).json({ message: 'Not authorized to modify this result' });
+      }
+      if (!EDITABLE_STATUSES.includes(existing.status)) {
+        return res.status(409).json({ message: 'This batch has been submitted, so its marks can no longer be changed.' });
       }
 
-      // Treat 'AB' (absent) as 0 for total calculation only
-      const isAB = (v) => v !== null && v !== undefined && v.toString().trim().toUpperCase() === 'AB';
-      const iaNum = isAB(item.iaMarks) ? 0 : (parseFloat(item.iaMarks) || 0);
-      const meNum = isAB(item.meMarks) ? 0 : (parseFloat(item.meMarks) || 0);
-      const marksTotal = iaNum + meNum;
+      const item = sent.get(existing._id.toString());
+      const iaMarks = toText(item.iaMarks).toUpperCase();
+      const meMarks = toText(item.meMarks).toUpperCase();
+      if (!isValidMark(iaMarks, existing.iaMaxMarks) || !isValidMark(meMarks, existing.meMaxMarks)) {
+        return res.status(400).json({
+          message: `Check the marks for roll number ${existing.rollNo}. Enter a number up to the maximum (IA ${existing.iaMaxMarks}, ME ${existing.meMaxMarks}), AB or ER.`
+        });
+      }
 
       // Backend always computes the remark — teacher cannot override
-      const remark = computeRemark(item.iaMarks, existing.iaMaxMarks, item.meMarks, existing.meMaxMarks);
-
-      return Result.findByIdAndUpdate(item.resultId, {
-        iaMarks: item.iaMarks,
-        meMarks: item.meMarks,
-        marksTotal,
+      const remark = computeRemark(iaMarks, existing.iaMaxMarks, meMarks, existing.meMaxMarks);
+      updates.push([existing._id, {
+        iaMarks,
+        meMarks,
+        // 'AB' (absent) and blanks count as 0
+        marksTotal: (parseFloat(iaMarks) || 0) + (parseFloat(meMarks) || 0),
         resultRemarkEnglish: remark.english,
         resultRemarkHindi: remark.hindi
-      });
-    }));
+      }]);
+    }
+
+    await Promise.all(updates.map(([_id, marks]) => (
+      Result.updateOne({ _id, status: { $in: EDITABLE_STATUSES } }, marks)
+    )));
 
     res.json({ message: 'Progress saved successfully' });
   } catch (error) {
@@ -90,10 +111,11 @@ const saveProgress = async (req, res) => {
 const submitBatch = async (req, res) => {
   try {
     const { batchId } = req.params;
-    await Result.updateMany(
-      { batchId, uploadedBy: req.user._id },
+    const { matchedCount } = await Result.updateMany(
+      { batchId, uploadedBy: req.user._id, status: { $in: EDITABLE_STATUSES } },
       { status: 'pending', submittedAt: new Date() }
     );
+    if (!matchedCount) return res.status(409).json({ message: 'This batch has already been submitted.' });
     res.json({ message: 'Batch submitted for approval' });
   } catch (error) {
     res.status(500).json({ message: 'Error submitting batch', error: error.message });

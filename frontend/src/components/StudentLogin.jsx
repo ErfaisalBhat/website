@@ -71,6 +71,7 @@ const StudentLogin = () => {
       uploadFormData.append('type', 'diploma');
       await fetch(`${API_URL}/api/diplomas/save-certificate-to-drive`, {
         method: 'POST',
+        headers: { Authorization: `Bearer ${diplomaData?.copyToken}` },
         body: uploadFormData
       });
       await html2pdf().set(opt).from(element).save();
@@ -115,6 +116,12 @@ const StudentLogin = () => {
         const [year, month, day] = dateOfBirth.split('-');
         sessionStorage.setItem(DIPLOMA_LOOKUP_KEY, JSON.stringify({ rollNo, dateOfBirth: `${day}-${month}-${year}` }));
         navigate('/student/diploma');
+        return;
+      }
+
+      // Too many wrong attempts: the answer of the degree lookup would hide the reason
+      if (dipRes.status === 429) {
+        setError((await dipRes.json()).message);
         return;
       }
 

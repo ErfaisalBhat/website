@@ -442,7 +442,9 @@ async function generateBulkCertificates(studentsData, bgImagePath, outDir) {
       await page.setViewport({ width: 794, height: 1122, deviceScaleFactor: 3 });
       await page.setContent(html, { waitUntil: 'networkidle0', timeout: 60000 });
 
-      const fileName = `${data.rollNo}_${(data.candidateName || '').replace(/\s+/g, '_')}_Diploma.pdf`;
+      // Both come from the uploaded CSV, and a slash in them would point to another folder
+      const fileName = `${data.rollNo}_${(data.candidateName || '').replace(/\s+/g, '_')}_Diploma.pdf`
+        .replace(/[\\/:*?"<>|]/g, '-');
       const outputPath = path.join(outDir, fileName);
 
       await page.pdf({

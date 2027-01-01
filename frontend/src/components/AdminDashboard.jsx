@@ -477,7 +477,8 @@ const AdminDashboard = () => {
       .map(row => row.map(cell => `"${String(cell ?? '').replace(/"/g, '""')}"`).join(','))
       .join('\n');
 
-    const url = URL.createObjectURL(new Blob([csvContent], { type: 'text/csv;charset=utf-8;' }));
+    // BOM so Excel reads Hindi text as UTF-8
+    const url = URL.createObjectURL(new Blob(['\uFEFF' + csvContent], { type: 'text/csv;charset=utf-8;' }));
     const link = document.createElement('a');
     link.href = url;
     link.download = `${previewBatch.programme}_diplomas.csv`;
@@ -894,12 +895,15 @@ const AdminDashboard = () => {
       r.examFlag || '', r.part || '', r.semester || ''
     ]);
 
+    // The results upload expects two header rows: FIELD1..FIELD35, then the column names
     const csvContent = [
+      headers.map((_, i) => `FIELD${i + 1}`).join(','),
       headers.join(','),
-      ...rows.map(row => row.map(cell => `"${cell}"`).join(','))
+      ...rows.map(row => row.map(cell => `"${String(cell).replace(/"/g, '""')}"`).join(','))
     ].join('\n');
 
-    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    // BOM so Excel reads Hindi text as UTF-8
+    const blob = new Blob(['\uFEFF' + csvContent], { type: 'text/csv;charset=utf-8;' });
     const link = document.createElement('a');
     const url = URL.createObjectURL(blob);
     link.setAttribute('href', url);
@@ -957,6 +961,9 @@ const AdminDashboard = () => {
         toast.success('Password changed');
         setIsPasswordModalOpen(false);
         setNewPassword('');
+      } else {
+        const data = await res.json();
+        toast.error(data.message);
       }
     } catch (err) { toast.error('Failed to change password'); }
   };

@@ -1,20 +1,18 @@
 const { google } = require('googleapis');
 const { Readable } = require('stream');
 const path = require('path');
-const fs = require('fs');
+const { loadGoogleCredentials } = require('../config/googleCredentials');
 require('dotenv').config({ path: path.join(__dirname, '../.env') });
 
 // -----------------------------------------------------------------------
 // Google Drive OAuth2 uploader (Refresh Token approach)
 // -----------------------------------------------------------------------
 // Setup (one-time):
-//   1. Place your OAuth2 credentials JSON at: backend/uploads/credentials.json
+//   1. Place your OAuth2 credentials JSON at: backend/config/credentials.json
 //   2. Run:  node backend/utils/generateRefreshToken.js
 //   3. Copy the printed refresh_token into backend/.env as GOOGLE_REFRESH_TOKEN
 //   4. Set GOOGLE_DRIVE_FOLDER_ID in backend/.env to your Drive folder ID
 // -----------------------------------------------------------------------
-
-const CREDENTIALS_PATH = path.join(__dirname, '../uploads/credentials.json');
 
 // Cache the Drive client so we don't re-read credentials on every request
 let _cachedDriveClient = null;
@@ -22,15 +20,7 @@ let _cachedDriveClient = null;
 function getDriveClient() {
   if (_cachedDriveClient) return _cachedDriveClient;
 
-  if (!fs.existsSync(CREDENTIALS_PATH)) {
-    throw new Error(
-      'OAuth2 credentials not found at uploads/credentials.json. ' +
-      'Please download your OAuth2 Web App credentials from Google Cloud Console.'
-    );
-  }
-
-  const credentials = require(CREDENTIALS_PATH);
-  const { client_id, client_secret } = credentials.web;
+  const { client_id, client_secret } = loadGoogleCredentials();
   const refreshToken = process.env.GOOGLE_REFRESH_TOKEN;
 
   if (!refreshToken) {
@@ -47,6 +37,16 @@ function getDriveClient() {
   return _cachedDriveClient;
 }
 
+// Inside a Drive search, a quote would end the name early and let the rest of it change
+// what the search finds, and every file found is replaced or deleted below
+const searchText = (value) => String(value).replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+
+// Lets anyone who has the link see the file
+const shareWithAnyone = (drive, fileId) => drive.permissions.create({
+  fileId,
+  requestBody: { role: 'reader', type: 'anyone' },
+});
+
 /**
  * Upload a file buffer to Google Drive.
  * @param {Object} options
@@ -54,9 +54,10 @@ function getDriveClient() {
  * @param {string}  options.mimeType  - e.g. 'image/jpeg'
  * @param {string}  options.fileName  - Name to give the file on Drive
  * @param {string}  [options.folderId] - Drive folder ID (falls back to env var)
+ * @param {boolean} [options.isPublic] - Share with anyone who has the link. Only for images shown on pages.
  * @returns {Promise<{fileId, webViewLink, directUrl}>}
  */
-async function uploadFileToDrive({ buffer, mimeType, fileName, folderId }) {
+async function uploadFileToDrive({ buffer, mimeType, fileName, folderId, isPublic = false }) {
   const drive = getDriveClient();
 
   const targetFolderId = folderId || process.env.GOOGLE_DRIVE_FOLDER_ID;
@@ -73,7 +74,7 @@ async function uploadFileToDrive({ buffer, mimeType, fileName, folderId }) {
   // 1. Search for existing file
   try {
     const searchResponse = await drive.files.list({
-      q: `name='${fileName}' and '${targetFolderId}' in parents and trashed=false`,
+      q: `name='${searchText(fileName)}' and '${targetFolderId}' in parents and trashed=false`,
       fields: 'files(id, webViewLink)',
       spaces: 'drive'
     });
@@ -120,11 +121,7 @@ async function uploadFileToDrive({ buffer, mimeType, fileName, folderId }) {
 
     const fileId = response.data.id;
 
-    // Make the file publicly readable so image URLs work in <img> tags
-    await drive.permissions.create({
-      fileId,
-      requestBody: { role: 'reader', type: 'anyone' },
-    });
+    if (isPublic) await shareWithAnyone(drive, fileId);
 
     const directUrl = `https://lh3.googleusercontent.com/d/${fileId}`;
     return { fileId, webViewLink: response.data.webViewLink, directUrl };
@@ -151,12 +148,13 @@ async function deleteFileFromDrive(fileId) {
 /**
  * Create a NEW file on Google Drive (never overwrites existing files).
  * Used for certificate versioning where every changed version must be preserved.
+ * The file stays private to the institute's Drive account.
  * @param {Object} options
  * @param {Buffer}  options.buffer    - File data
  * @param {string}  options.mimeType  - e.g. 'application/pdf'
  * @param {string}  options.fileName  - Name to give the file on Drive
  * @param {string}  [options.folderId] - Drive folder ID (falls back to env var)
- * @returns {Promise<{fileId, webViewLink, directUrl}>}
+ * @returns {Promise<{fileId, webViewLink}>}
  */
 async function createFileOnDrive({ buffer, mimeType, fileName, folderId }) {
   const drive = getDriveClient();
@@ -178,16 +176,7 @@ async function createFileOnDrive({ buffer, mimeType, fileName, folderId }) {
     fields: 'id, webViewLink, webContentLink',
   });
 
-  const fileId = response.data.id;
-
-  // Make the file publicly readable
-  await drive.permissions.create({
-    fileId,
-    requestBody: { role: 'reader', type: 'anyone' },
-  });
-
-  const directUrl = `https://lh3.googleusercontent.com/d/${fileId}`;
-  return { fileId, webViewLink: response.data.webViewLink, directUrl };
+  return { fileId: response.data.id, webViewLink: response.data.webViewLink };
 }
 
 module.exports = { uploadFileToDrive, deleteFileFromDrive, createFileOnDrive };
