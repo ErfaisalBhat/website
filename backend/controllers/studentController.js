@@ -44,6 +44,16 @@ const formatResultDateFallback = (val) => {
   return s;
 };
 
+// Absent / essential repeat / failed results don't get a certificate
+const FAILED_REMARKS = ["r.a.", "result awaited", "ab", "absent", "e.r.", "essential repeat", "ra", "a.b.", "r.a", "a.b", "e.r", "er", "failed", "fail"];
+const isFailedResult = (result) => {
+  const remarkEng = (result.resultRemarkEnglish || '').toLowerCase().trim();
+  return FAILED_REMARKS.includes(remarkEng) ||
+    Boolean(result.resultRemarkHindi && result.resultRemarkHindi.includes('अनुत्तीर्ण')) ||
+    String(result.iaMarks).toUpperCase() === 'AB' ||
+    String(result.meMarks).toUpperCase() === 'AB';
+};
+
 const verifyStudent = async (req, res) => {
   try {
     const { rollNo, dateOfBirth } = req.body;
@@ -196,9 +206,7 @@ const generateCertificate = async (req, res) => {
       return res.status(404).json({ message: 'Result not found' });
     }
 
-    const failedStatuses = ["r.a.", "result awaited", "ab", "absent", "e.r.", "essential repeat", "ra", "a.b.", "r.a", "a.b", "e.r", "er", "failed", "fail"];
-    const remarkEng = (result.resultRemarkEnglish || '').toLowerCase().trim();
-    if (failedStatuses.includes(remarkEng) || (result.resultRemarkHindi && result.resultRemarkHindi.includes('अनुत्तीर्ण')) || String(result.iaMarks).toUpperCase() === 'AB' || String(result.meMarks).toUpperCase() === 'AB') {
+    if (isFailedResult(result)) {
       return res.status(403).json({ message: 'Certificate is not available for students with Absent / Essential Repeat / Failed status.' });
     }
 
@@ -559,14 +567,7 @@ const verifyCertificate = async (req, res) => {
       return res.status(404).json({ message: 'Invalid certificate number' });
     }
 
-    const failedStatuses = ["r.a.", "result awaited", "ab", "absent", "e.r.", "essential repeat", "ra", "a.b.", "r.a", "a.b", "e.r", "er", "failed", "fail"];
-    const remarkEng = (result.resultRemarkEnglish || '').toLowerCase().trim();
-    const isFailed = failedStatuses.includes(remarkEng) ||
-                     (result.resultRemarkHindi && result.resultRemarkHindi.includes('अनुत्तीर्ण')) ||
-                     String(result.iaMarks).toUpperCase() === 'AB' ||
-                     String(result.meMarks).toUpperCase() === 'AB';
-
-    if (isFailed) {
+    if (isFailedResult(result)) {
       return res.json({
         status: 'Not Applicable',
         isAvailable: false,
@@ -626,6 +627,7 @@ const initiatePayment = async (req, res) => {
 };
 
 module.exports = {
+  isFailedResult,
   verifyStudent,
   getStudentResults,
   generateCertificate,

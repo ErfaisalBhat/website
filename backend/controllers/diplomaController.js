@@ -733,6 +733,7 @@ const saveToDrive = async (req, res) => {
 };
 
 module.exports = {
+  normalizeDate,
   uploadDiplomas,
   listDiplomas,
   verifyDiploma,

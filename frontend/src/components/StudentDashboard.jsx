@@ -3,6 +3,7 @@ import { useAuth } from '../context/AuthContext';
 import { useNavigate } from 'react-router-dom';
 import CertificateTemplate from './CertificateTemplate';
 import StudentHeader from './StudentHeader';
+import PhysicalCertificateApply from './PhysicalCertificateApply';
 import html2pdf from 'html2pdf.js';
 import { useReactToPrint } from 'react-to-print';
 import ResultSearch from './ResultDec';
@@ -20,6 +21,7 @@ const StudentDashboard = () => {
   const [paymentMessage, setPaymentMessage] = useState('');
   const [pendingPaymentResultId, setPendingPaymentResultId] = useState(null);
   const [toast, setToast] = useState(null); // { message, type: 'success'|'info'|'error' }
+  const [physical, setPhysical] = useState(null); // { open, fee, applications }
   const navigate = useNavigate();
   const certificateRef = useRef();
 
@@ -146,7 +148,32 @@ const StudentDashboard = () => {
     } else {
       fetchResults(token);
     }
+    fetchPhysical(token);
   }, [navigate, student, updateStudent]);
+
+  // The server checks unpaid applications with Zoho here, so this also picks up
+  // a payment the student has just made
+  const fetchPhysical = async (token) => {
+    try {
+      const response = await fetch(`${API_URL}/api/student/physical-certificates`, {
+        headers: { 'Authorization': `Bearer ${token}` }
+      });
+      if (response.ok) setPhysical(await response.json());
+    } catch (err) {
+      console.error('Failed to load physical certificate applications:', err);
+    }
+  };
+
+  const applyForPhysical = async (certificateId, contact) => {
+    const response = await fetch(`${API_URL}/api/student/physical-certificates`, {
+      method: 'POST',
+      headers: { 'Authorization': `Bearer ${localStorage.getItem('studentToken')}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ certificateId, contact })
+    });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.message);
+    return data.paymentUrl;
+  };
 
   // Auto-dismissing toast helper
   const showToast = (message, type = 'info') => {
@@ -489,6 +516,16 @@ const StudentDashboard = () => {
                             </div>
                           )}
                         </div>
+
+                        {physical && (
+                          <PhysicalCertificateApply
+                            open={physical.open}
+                            fee={physical.fee}
+                            application={physical.applications.find(a => a.certificateId === result._id)}
+                            defaultName={result.candidateNameEnglish}
+                            onApply={(contact) => applyForPhysical(result._id, contact)}
+                          />
+                        )}
                       </div>
                     );
                   })}
@@ -502,7 +539,7 @@ const StudentDashboard = () => {
               <ul className="space-y-2 text-sm text-gray-600 list-disc pl-5">
                 <li>The results displayed are subject to verification and correction by the examination department.</li>
                 <li>In case of any discrepancy (RA, AB, ER), please contact the Examination Branch within 10 working days.</li>
-                <li>Digital certificates are for immediate reference. Official hard copies can be requested from the institute.</li>
+                <li>Digital certificates are for immediate reference. Official hard copies can be requested under Available Certificates.</li>
                 <li>Keep your roll number and login credentials confidential.</li>
               </ul>
             </div>

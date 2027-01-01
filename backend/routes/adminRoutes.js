@@ -26,6 +26,7 @@ const {
   deactivateCertificateSignature,
   resetSignatureSnapshots
 } = require('../controllers/adminController');
+const { listApplications, checkApplicationPayment, dispatchApplication } = require('../controllers/physicalCertificateController');
 const { protect, admin } = require('../middleware/authMiddleware');
 
 const storage = multer.memoryStorage();
@@ -64,5 +65,10 @@ router.get('/signature', getActiveCertificateSignature);
 router.delete('/signature/:id', deactivateCertificateSignature);
 router.post('/signature/:id/deactivate', deactivateCertificateSignature);
 router.post('/reset-signature-snapshots', resetSignatureSnapshots);
+
+// Physical certificate applications
+router.get('/physical-certificates', listApplications);
+router.post('/physical-certificates/:id/dispatch', dispatchApplication);
+router.post('/physical-certificates/:id/check-payment', checkApplicationPayment);
 
 module.exports = router;

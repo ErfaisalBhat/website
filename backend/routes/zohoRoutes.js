@@ -2,6 +2,7 @@ const express = require('express');
 const router = express.Router();
 const crypto = require('crypto');
 const Result = require('../models/Result');
+const { handlePaidLinkEvent, isPhysicalCertificatePayment } = require('../utils/physicalCertificatePayments');
 
 // POST /api/zoho/webhook
 router.post('/webhook', async (req, res) => {
@@ -33,8 +34,17 @@ router.post('/webhook', async (req, res) => {
     const payload = req.body;
     const payment = payload?.event_object?.payment;
 
+    // Physical certificates are paid through payment links, which carry their own reference
+    if (payload.event_type === 'payment_link.paid') {
+      await handlePaidLinkEvent(payload.event_object?.payment_links?.payment_link_id, req.app.get('io'));
+      return res.status(200).send('Webhook processed successfully');
+    }
+
     // Zoho sends 'payment.succeeded' with status: 'succeeded'
     if (payload.event_type === 'payment.succeeded' && payment?.status === 'succeeded') {
+      if (await isPhysicalCertificatePayment(payment)) {
+        return res.status(200).send('Webhook processed successfully');
+      }
 
       // Find the result that was most recently marked as payment initiated
       // within the last 30 minutes (to avoid matching stale records)

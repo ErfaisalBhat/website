@@ -1,6 +1,7 @@
 import { useState, useEffect, Fragment } from 'react';
 import { useAuth } from '../context/AuthContext';
 import Header from './Header';
+import AdminPhysicalCertificates from './AdminPhysicalCertificates';
 
 import toast from 'react-hot-toast';
 import { 
@@ -99,6 +100,9 @@ const AdminDashboard = () => {
   const [authLabelInput, setAuthLabelInput] = useState('O.S.D. (Examination)');
   const [controllerLabelInput, setControllerLabelInput] = useState('Controller of Examination');
 
+  const [physicalApplications, setPhysicalApplications] = useState([]);
+  const newPhysicalCount = physicalApplications.filter(a => a.status === 'paid').length;
+
   const [activeSignature, setActiveSignature] = useState(null);
   const [signatureFile, setSignatureFile] = useState(null);
   const [signatoryLabel, setSignatoryLabel] = useState('Controller of Examination');
@@ -112,7 +116,21 @@ const AdminDashboard = () => {
     fetchDiplomas();
     fetchActiveSignature();
     fetchActiveCertSignature();
+    fetchPhysicalApplications();
   }, []);
+
+  const fetchPhysicalApplications = async () => {
+    try {
+      const res = await fetch(`${API_URL}/api/admin/physical-certificates`, {
+        headers: { Authorization: `Bearer ${user.token}` }
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      setPhysicalApplications(await res.json());
+    } catch (err) {
+      console.error('Error fetching physical certificate applications:', err);
+      toast.error('Failed to fetch certificate applications', { id: 'physical-fetch' });
+    }
+  };
 
   const fetchActiveCertSignature = async () => {
     try {
@@ -156,6 +174,11 @@ const AdminDashboard = () => {
         fetchStudents();
         fetchDiplomas();
         fetchActiveSignature();
+        fetchPhysicalApplications();
+      });
+      socket.on('physical_certificate_paid', () => {
+        toast.success('New certificate application received', { id: 'physical-paid', duration: 10000 });
+        fetchPhysicalApplications();
       });
       return () => socket.disconnect();
     });
@@ -1001,6 +1024,13 @@ const AdminDashboard = () => {
                   onClick={() => setActiveTab('approved')}
                   count={approvedBatches.length}
                 />
+                <NavItem
+                  icon={DocumentTextIcon}
+                  label="Certificates"
+                  active={activeTab === 'certificates'}
+                  onClick={() => setActiveTab('certificates')}
+                  count={newPhysicalCount}
+                />
               </>
             ) : (
               <>
@@ -1046,6 +1076,14 @@ const AdminDashboard = () => {
           <div className="max-w-7xl mx-auto">
             {activeFlow === 'results' ? (
               <>
+                {activeTab === 'certificates' && (
+                  <AdminPhysicalCertificates
+                    applications={physicalApplications}
+                    token={user.token}
+                    onChange={fetchPhysicalApplications}
+                  />
+                )}
+
                 {activeTab === 'upload' && (
               <div className="bg-white p-5 md:p-6 rounded-xl border border-slate-200">
                 <div className="flex border-b border-slate-200 mb-5">

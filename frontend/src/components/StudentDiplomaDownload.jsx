@@ -1,5 +1,6 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import StudentHeader from './StudentHeader';
+import PhysicalCertificateApply from './PhysicalCertificateApply';
 import DiplomaCertificateTemplate from './DiplomaCertificateTemplate';
 import { useReactToPrint } from 'react-to-print';
 import html2pdf from 'html2pdf.js';
@@ -9,6 +10,9 @@ const API_URL = import.meta.env.VITE_API_URL || "http://localhost:5000";
 // ── Tab IDs ──────────────────────────────────────────────────────────────────
 const TAB_DOWNLOAD = 'download';
 const TAB_VERIFY   = 'verify';
+
+// Holds the lookup details while the student is away on the payment page
+const RETURN_KEY = 'diplomaPhysicalReturn';
 
 // ── Shared UI helpers ─────────────────────────────────────────────────────────
 const InfoRow = ({ label, value }) =>
@@ -30,6 +34,7 @@ const StudentDiplomaDownload = () => {
   const [certificate, setCertificate] = useState(null);
   const [isSavingPDF, setIsSavingPDF] = useState(false);
   const certificateRef = useRef();
+  const [physical, setPhysical] = useState(null); // { open, fee, application, lookup }
 
   // ── Verify tab state ─────────────────────────────────────────────────────
   const [certNo, setCertNo]           = useState('');
@@ -75,26 +80,70 @@ const StudentDiplomaDownload = () => {
   };
 
   // ── Download tab: lookup by Roll No + DOB ────────────────────────────────
-  const handleDlSubmit = async (e) => {
-    e.preventDefault();
+  const findCertificate = async (lookup) => {
     setDlError('');
     setDlLoading(true);
     setCertificate(null);
+    setPhysical(null);
     try {
       const res = await fetch(`${API_URL}/api/diplomas/student-download`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(dlForm)
+        body: JSON.stringify(lookup)
       });
       const data = await res.json();
-      if (res.ok) setCertificate(data);
-      else setDlError(data.message || 'No certificate found matching those details.');
+      if (res.ok) {
+        setCertificate(data);
+        fetchPhysical({ ...lookup, certificateId: data._id });
+      } else setDlError(data.message || 'No certificate found matching those details.');
     } catch {
       setDlError('Connection to server failed.');
     } finally {
       setDlLoading(false);
     }
   };
+
+  const handleDlSubmit = (e) => {
+    e.preventDefault();
+    findCertificate(dlForm);
+  };
+
+  // ── Physical certificate ─────────────────────────────────────────────────
+  const fetchPhysical = async (lookup) => {
+    try {
+      const res = await fetch(`${API_URL}/api/diplomas/physical-certificate/status`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(lookup)
+      });
+      if (res.ok) setPhysical({ ...(await res.json()), lookup });
+    } catch (err) {
+      console.error('Failed to load physical certificate application:', err);
+    }
+  };
+
+  const applyForPhysical = async (contact) => {
+    const { lookup } = physical;
+    const res = await fetch(`${API_URL}/api/diplomas/physical-certificate/apply`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...lookup, contact })
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.message);
+    sessionStorage.setItem(RETURN_KEY, JSON.stringify({ rollNo: lookup.rollNo, dateOfBirth: lookup.dateOfBirth }));
+    return data.paymentUrl;
+  };
+
+  // Back from the payment page: look the diploma up again to show its status
+  useEffect(() => {
+    const saved = sessionStorage.getItem(RETURN_KEY);
+    if (!saved) return;
+    sessionStorage.removeItem(RETURN_KEY);
+    const lookup = JSON.parse(saved);
+    setDlForm(lookup);
+    findCertificate(lookup);
+  }, []);
 
   // ── Verify tab: lookup by Certificate No ─────────────────────────────────
   const handleVerifySubmit = async (e) => {
@@ -309,6 +358,18 @@ const StudentDiplomaDownload = () => {
                 {isSavingPDF ? 'Generating...' : 'Download PDF'}
               </button>
             </div>
+
+            {physical && (
+              <div className="w-full max-w-md mt-3 text-center">
+                <PhysicalCertificateApply
+                  open={physical.open}
+                  fee={physical.fee}
+                  application={physical.application}
+                  defaultName={certificate.candidateName}
+                  onApply={applyForPhysical}
+                />
+              </div>
+            )}
 
             {/* Hidden template for PDF generation */}
             <div style={{ position: 'absolute', top: '-9999px', left: '-9999px' }}>
