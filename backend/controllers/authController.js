@@ -18,10 +18,11 @@ const login = async (req, res) => {
     }
 
     if (isDefaultPassword(password)) {
-      return res.status(403).json({
-        message: 'This account still has its original password, which is publicly known, so it is locked. ' +
-          `To unlock it, run this in the backend folder on the server: node utils/setPassword.js ${user.email}`
-      });
+      // The visitor gets the usual answer, so a stranger can't tell that the password was right.
+      // The reason goes to the server log only.
+      console.warn(`⚠️ Login refused: ${user.email} still has a publicly known password. ` +
+        `Set a new one with: node utils/setPassword.js ${user.email}`);
+      return res.status(401).json({ message: 'Invalid email or password' });
     }
 
     res.json({
